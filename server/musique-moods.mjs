@@ -2,7 +2,7 @@
 // zero import node:sqlite/reseau ; importe par musique.mjs et node:test.
 // Design : docs/DESIGN-moods-personnalises.md (rev. 2).
 
-export const MOODS_VERSION = 1;
+export const MOODS_VERSION = 4;
 
 const T = {
   phonk: ['phonk', 'montagem', 'funk br', 'brazilian phonk'],
@@ -15,6 +15,14 @@ const T = {
   party: ['party', 'soiree', 'club', 'fiesta', 'reggaeton', 'regueton', 'perreo', 'latin', 'pop latino', 'cumbia', 'bachata', 'salsa'],
   focus: ['focus', 'study', 'concentration', 'piano', 'relaxing'],
 };
+
+const Y = new Date().getFullYear();
+const MOIS = {
+  fr: ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'],
+  en: ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'],
+  es: ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'],
+};
+const mois = (lg) => MOIS[lg][new Date().getMonth()];
 
 const m = (id, q, tags) => ({ id, labelKey: id, q, tags: tags || [] });
 
@@ -29,7 +37,7 @@ export const CATALOGUE = {
     m('moodJazz', 'jazz lounge', ['jazz', 'bossa nova', 'lounge', 'swing']),
     m('moodElectro', 'electro house', T.electro),
     m('moodNew', 'nouveautés 2026'),
-    m('moodHitsFr', 'top hits france', ['top hits france', 'hits france', 'nrj']),
+    m('moodHitsFr', 'top hits france 2026', ['top hits france', 'hits france', 'nrj']),
     m('moodWorkout', 'workout', T.workout),
     m('moodDrive', 'voiture', T.drive),
     m('moodParty', 'soirée', T.party),
@@ -45,7 +53,7 @@ export const CATALOGUE = {
     m('moodJazz', 'jazz lounge', ['jazz', 'bossa nova', 'lounge', 'swing']),
     m('moodElectro', 'edm house', T.electro),
     m('moodNew', 'new music 2026'),
-    m('moodHitsUs', 'top hits usa', ['top hits', 'billboard', 'hot 100']),
+    m('moodHitsUs', 'top hits usa 2026', ['top hits', 'billboard', 'hot 100']),
     m('moodWorkout', 'workout mix', T.workout),
     m('moodDrive', 'night drive', T.drive),
     m('moodParty', 'party hits', T.party),
@@ -54,17 +62,17 @@ export const CATALOGUE = {
   es: [
     m('moodPhonk', 'phonk', T.phonk),
     m('moodChill', 'chill lofi', T.chill),
-    m('moodReggaeton', 'reggaeton 2026', ['reggaeton', 'regueton', 'perreo']),
+    m('moodReggaeton', 'reggaeton ' + Y, ['reggaeton', 'regueton', 'perreo']),
     m('moodAfro', 'afrobeats 2026', T.afro),
     m('moodLatinPop', 'pop latino', ['pop latino', 'latin pop', 'cumbia', 'bachata', 'salsa']),
     m('moodRnb', 'r&b smooth', T.rnb),
     m('moodRockEs', 'rock en español', ['rock en español', 'rock español', 'rock argentino']),
     m('moodElectro', 'electro house', T.electro),
     m('moodNew', 'novedades 2026'),
-    m('moodHitsEs', 'top éxitos latinos', ['éxitos', 'exitos', 'top latino']),
+    m('moodHitsEs', 'éxitos latinos 2026', ['éxitos', 'exitos', 'top latino']),
     m('moodWorkout', 'música para entrenar', ['workout', 'gym', 'fitness', 'training', 'entrenar']),
     m('moodDrive', 'música para conducir', ['night drive', 'drive', 'driving', 'conducir']),
-    m('moodParty', 'fiesta 2026', T.party),
+    m('moodParty', 'fiesta ' + Y, T.party),
     m('moodFocus', 'música para concentrarse', ['focus', 'study', 'concentration', 'piano', 'concentrarse']),
   ],
 };
@@ -101,7 +109,7 @@ export function normaliserArtiste(nom) {
 
 export function catalogueStatique(lang) {
   const pool = CATALOGUE[lang] || CATALOGUE.en;
-  return pool.map((x) => ({ id: x.id, labelKey: x.labelKey, q: x.q, score: 0 }));
+  return pool.map((x) => ({ id: x.id, labelKey: x.labelKey, q: String(x.q).replace(/2026/g, String(Y)), score: 0 }));
 }
 
 export function selectionArtistes(affinites) {

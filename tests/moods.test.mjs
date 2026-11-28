@@ -42,9 +42,9 @@ test('pur: localisation x3, 14 ids/pool, ES avec electro sans jazz', () => {
   assert.ok(!ids('es').includes('moodJazz'));
   const args = { likes: [like('top hits')], history: [], affinites: [], cold: false };
   const q = (l) => M.composerMoods(Object.assign({}, args, { lang: l })).moods.find((m) => m.id.startsWith('moodHits')).q;
-  assert.equal(q('fr'), 'top hits france');
-  assert.equal(q('en'), 'top hits usa');
-  assert.equal(q('es'), 'top éxitos latinos');
+  assert.equal(q('fr'), 'top hits france 2026');
+  assert.equal(q('en'), 'top hits usa 2026');
+  assert.equal(q('es'), 'éxitos latinos 2026');
 });
 
 test('pur: gouts opposes calibres (focus idx13 vs party idx12, hors tete catalogue)', () => {

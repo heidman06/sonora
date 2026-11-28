@@ -1,5 +1,10 @@
 # Changelog
 
+## v2.23.0 - 2026-11-28
+- Chips d'ambiance (Accueil « Explorer par goût » et Recherche) : ils **lancent un mix** de titres (radio) au lieu d'ouvrir une recherche ; plus de navigation, la lecture démarre directement.
+- Requêtes d'ambiance **dans le temps** : année courante dynamique (2026) et libellés « Nouveautés » sans année figée ; MOODS_VERSION 4 (invalide le cache).
+- Tests moods mis à jour (parité serveur/client, requêtes datées). 97 tests serveur, 94 vitest.
+
 ## v2.22.0 - 2026-11-27
 - Bibliothèque/playlist : **sélection multiple** (mode Sélectionner, cases rondes, barre d'actions « Retirer » au-dessus de la tab bar) ; suppression groupée avec rafraîchissement.
 - Fix régression : `usePrefetch` était appelé dans `removeTrack` (hook hors rendu) — déplacé au niveau du composant.

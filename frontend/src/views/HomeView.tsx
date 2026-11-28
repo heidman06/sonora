@@ -114,6 +114,11 @@ export function HomeView({ lang, state, onPlay }: Props) {
   }, [state.token, state.user, api, lang])
 
   const { head, explore } = splitChips(moods, artists)
+  // Les chips d'ambiance ouvrent un mix de top titres (pas une recherche).
+  const lancerMix = (q: string) => {
+    if (!api) return
+    void api.radio(q, 40).then((ts) => { if (ts.length) onPlay(ts[0], ts, 0) }).catch(() => {})
+  }
 
   const seeds = useMemo(() => {
     const list: string[] = []
@@ -148,9 +153,9 @@ export function HomeView({ lang, state, onPlay }: Props) {
       <div className="chips" style={{ marginTop: 16 }}>
         {moodsLoading ? Array.from({ length: 8 }, (_, i) => <span key={i} className="chip-skel skel" />) : head.map((item) => (
           'labelKey' in item ? (
-            <button className="chip" key={item.id} onClick={() => navigate('#/search/' + encodeURIComponent(item.q))}>{tr(lang, item.labelKey)}</button>
+            <button className="chip" key={item.id} onClick={() => lancerMix(item.q)}>{tr(lang, item.labelKey)}</button>
           ) : (
-            <button className="chip chip-artist" key={'a-' + item.name} aria-label={tr(lang, 'becauseYouLike') + ' ' + item.name} onClick={() => navigate('#/search/' + encodeURIComponent(item.q))}>{item.name}</button>
+            <button className="chip chip-artist" key={'a-' + item.name} aria-label={tr(lang, 'becauseYouLike') + ' ' + item.name} onClick={() => lancerMix(item.q)}>{item.name}</button>
           )
         ))}
       </div>
@@ -218,7 +223,7 @@ export function HomeView({ lang, state, onPlay }: Props) {
         <div className="section-head"><h2 className="section-title">{tr(lang, 'exploreMoods')}</h2></div>
         <div className="chips" style={{ flexWrap: 'wrap', minHeight: 87 }}>
           {moodsLoading ? Array.from({ length: 8 }, (_, i) => <span key={i} className="chip-skel skel" />) : explore.map((mood) => (
-            <button className="chip" key={mood.id} onClick={() => navigate('#/search/' + encodeURIComponent(mood.q))}>{tr(lang, mood.labelKey)}</button>
+            <button className="chip" key={mood.id} onClick={() => lancerMix(mood.q)}>{tr(lang, mood.labelKey)}</button>
           ))}
         </div>
       </section>

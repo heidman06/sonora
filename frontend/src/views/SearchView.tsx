@@ -56,6 +56,9 @@ export function SearchView({ lang, state, query, onMenu }: Props) {
     })
   }
   const clearRecents = () => { setRecents([]); try { localStorage.removeItem('sonora.search.recents') } catch (e) { /* noop */ } }
+  const lancerMood = (q: string) => {
+    void api.radio(q, 40).then((ts) => { if (ts.length) void engine.playTrack(ts[0], ts, 0) }).catch(() => {})
+  }
   const api = engine.api
   const [perso, setPerso] = useState<MoodsResponse | null>(() => (state.token ? lireMoodsCache(state.user, lang) : null))
   useEffect(() => {
@@ -192,7 +195,7 @@ export function SearchView({ lang, state, query, onMenu }: Props) {
         {scope === 'music' && !query.trim() && recents.length === 0 && <EmptyState lang={lang} icon="search" titleKey="searchTitle" hintKey="searchHint" />}
         {scope === 'music' && !query.trim() && chips.length > 0 && (
           <div className="chips" style={{ flexWrap: 'wrap', marginTop: 14 }}>
-            {chips.map((c) => <button className="chip" key={c.q} onClick={() => submit(c.q)}>{c.label}</button>)}
+            {chips.map((c) => <button className="chip" key={c.q} onClick={() => lancerMood(c.q)}>{c.label}</button>)}
           </div>
         )}
         {scope === 'music' && loading && query.trim() && <div className="empty">{tr(lang, 'loading')}</div>}
