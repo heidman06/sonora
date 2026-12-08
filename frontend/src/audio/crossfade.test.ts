@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { equalPower, installCrossfade, shouldArm } from './crossfade'
+import { equalPower, installCrossfade, READY_TIMEOUT_MS, shouldArm } from './crossfade'
 import type { ArmInput, CrossfadeHost } from './crossfade'
 
 const ok: ArmInput = { hls: false, fade: 6, repeat: 'off', hasNext: true, duration: 100, currentTime: 94, sleepMode: 'off', sleepHalted: false }
@@ -202,6 +202,97 @@ describe('installCrossfade', () => {
     await flush()
     expect(h.calls.relay).toHaveBeenCalledTimes(1)
     expect(h.calls.abandon).toHaveBeenCalledTimes(1)
+    stop()
+  })
+
+  it('secondaire pas encore chargé : attend canplay avant play(), un waiting précoce n\'abandonne pas', async () => {
+    const sec = makeSec() as FakeSec & { readyState: number }
+    sec.readyState = 0
+    const play = vi.fn(async () => {})
+    sec.play = play
+    const h = harness({ sec })
+    const stop = installCrossfade(h.host)
+    h.media.dispatchEvent(new Event('timeupdate'))
+    await flush()
+    sec.dispatchEvent(new Event('waiting')) // émis par le chargement : pas une panne
+    expect(play).not.toHaveBeenCalled()
+    expect(h.calls.abandon).not.toHaveBeenCalled()
+    sec.readyState = 4
+    sec.dispatchEvent(new Event('canplay'))
+    await flush()
+    expect(play).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(2000)
+    await flush()
+    expect(h.calls.relay).toHaveBeenCalledTimes(1)
+    expect(h.calls.abandon).not.toHaveBeenCalled()
+    stop()
+  })
+
+  it('secondaire jamais prêt → abandon après le délai, sans play()', async () => {
+    const sec = makeSec() as FakeSec & { readyState: number }
+    sec.readyState = 0
+    const play = vi.fn(async () => {})
+    sec.play = play
+    const h = harness({ sec })
+    const stop = installCrossfade(h.host)
+    h.media.dispatchEvent(new Event('timeupdate'))
+    await flush()
+    await vi.advanceTimersByTimeAsync(READY_TIMEOUT_MS + 10)
+    await flush()
+    expect(play).not.toHaveBeenCalled()
+    expect(h.calls.abandon).toHaveBeenCalledTimes(1)
+    stop()
+  })
+
+  it('fin du primaire pendant la rampe → relais immédiat, l\'hôte n\'enchaîne pas', async () => {
+    const h = harness()
+    const stop = installCrossfade(h.host)
+    h.media.dispatchEvent(new Event('timeupdate'))
+    await flush()
+    await vi.advanceTimersByTimeAsync(500)
+    ;(h.sec as FakeSec).currentTime = 0.5
+    expect(stop.takeOverEnded()).toBe(true)
+    expect(stop.takeOverEnded()).toBe(true) // relais en cours : toujours pris en charge, sans doublon
+    await flush()
+    expect(h.calls.relay).toHaveBeenCalledTimes(1)
+    expect(h.calls.relay).toHaveBeenCalledWith(0.5)
+    const last = h.calls.rampTick.mock.calls[h.calls.rampTick.mock.calls.length - 1]
+    expect(last[0]).toBe(0) // primaire coupé, secondaire au volume plein
+    expect(last[1]).toBeCloseTo(0.8, 5)
+    expect(stop.takeOverEnded()).toBe(false) // relais terminé : plus rien en cours
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(h.calls.relay).toHaveBeenCalledTimes(1)
+    stop()
+  })
+
+  it('fin du primaire avant que le secondaire soit prêt → abandon, l\'hôte enchaîne', async () => {
+    const sec = makeSec() as FakeSec & { readyState: number }
+    sec.readyState = 0
+    const h = harness({ sec })
+    const stop = installCrossfade(h.host)
+    h.media.dispatchEvent(new Event('timeupdate'))
+    await flush()
+    expect(stop.takeOverEnded()).toBe(false)
+    expect(h.calls.abandon).toHaveBeenCalledTimes(1)
+    expect(installCrossfade(harness({ fade: 0 }).host).takeOverEnded()).toBe(false) // rien en cours
+    stop()
+  })
+
+  it('cancel() pendant le fondu (pause, saut…) → abandon, pas de relais ; sans fondu → sans effet', async () => {
+    const h = harness()
+    const stop = installCrossfade(h.host)
+    stop.cancel() // rien en cours
+    expect(h.calls.abandon).not.toHaveBeenCalled()
+    h.media.dispatchEvent(new Event('timeupdate'))
+    await flush()
+    await vi.advanceTimersByTimeAsync(500)
+    stop.cancel()
+    expect(h.calls.abandon).toHaveBeenCalledTimes(1)
+    const n = h.calls.rampTick.mock.calls.length
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(h.calls.rampTick.mock.calls.length).toBe(n)
+    expect(h.calls.relay).not.toHaveBeenCalled()
+    expect(stop.takeOverEnded()).toBe(false) // la fin du titre repassera par le chemin normal
     stop()
   })
 

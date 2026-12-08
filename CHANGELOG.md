@@ -1,5 +1,14 @@
 # Changelog
 
+## v2.25.0 - 2026-12-08
+- **Enchaînements sans attente** : le titre suivant est préchargé en mémoire pendant la lecture (4 s après le début, un seul à la fois, 40 Mo max, ignoré en économie de données, en HLS et pour les épisodes). Mesuré sur le bundle de production, avec une latence émulée de 100 ms : fin de titre → suivant, de 163–171 ms à ~20–30 ms de blanc ; clic « suivant », de 176–190 ms à ~30–45 ms. Un titre pas encore en cache serveur (~4,6 s de résolution) est résolu pendant la lecture du précédent. Le fondu enchaîné réutilise aussi ce préchargement.
+- **Fondu enchaîné réparé** (il n'avait en fait jamais fonctionné) : le lecteur secondaire émettait « waiting » dès son lancement, ce qui annulait le fondu aussitôt. Il attend désormais d'être prêt. Si le titre se termine avant la fin de la rampe, le relais est immédiat. Ce relais se fait sans trou : le principal redémarre en silence et se recale sur le secondaire. Toute action pendant le fondu (pause, recherche, saut, file modifiée) l'annule proprement. En cas d'échec, la lecture enchaîne normalement au lieu de s'arrêter. Plus de fondu vers un épisode de podcast.
+- **Premier « play » qui ne faisait rien** corrigé : le déverrouillage audio iOS chargeait un son muet au premier contact et le clic le mettait en pause ; il fallait appuyer deux fois. Une remise à zéro tardive au démarrage pouvait aussi couper une lecture lancée pendant le chargement de la bibliothèque.
+- **Démarrage non bloquant** : l'app s'affiche dès le cache local, la bibliothèque se rafraîchit ensuite. Requêtes de lecture (GET) plafonnées à 30 s au lieu de pendre indéfiniment.
+- **Bureau pleine largeur** : la colonne centrale n'est plus plafonnée à 1040 px ni centrée ; elle est alignée sur la barre de recherche (gauche) et l'avatar (droite). Grilles en colonnes automatiques sur très grands écrans.
+- Bureau : flou invisible retiré de l'en-tête au défilement ; le point du logo ne tourne que pendant la lecture. Préchargements HEAD dédoublonnés ; attribut `data-playing` écrit seulement quand il change.
+- Serveur : fichiers Vite fingerprintés (`/musique/assets/*-<hash>`) servis en `Cache-Control: immutable` 1 an ; réponse gzip mémorisée au lieu d'être recompressée à chaque requête.
+
 ## v2.24.0 - 2026-12-08
 - Design **Liquid Glass premium** (bureau + mobile) : verre épais à reflet de bord et spéculaire teinté par la pochette sur la tab bar, le mini lecteur, la sidebar et le lecteur bureau ; « verre peint » sans flou sur les petits éléments (puces, segments, réglages).
 - Accueil : date + salutation, 6 accès rapides (titres aimés, mix, playlists, hors ligne, nouveaux épisodes), ambiances à pastilles, Pour toi avec « Tout lancer » et menu ⋯ (« Pas intéressé »).

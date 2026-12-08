@@ -36,7 +36,10 @@ function servirStatique(res, rel, racine) {
   if (!existsSync(f) || !statSync(f).isFile()) return false;
   const type = MIME[extname(f).toLowerCase()] || 'application/octet-stream';
   const data = readFileSync(f);
-  res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-store', 'Content-Length': data.length });
+  // Fichiers Vite fingerprintés (assets/nom-<hash>.ext) : contenu figé pour toujours, le
+  // navigateur les garde sans revalider. index.html, sw.js, manifeste… restent no-store.
+  const fige = /^assets[/\\][^/\\]+-[A-Za-z0-9_-]{8,}\.(js|css|woff2?|png|jpe?g|svg|webp)$/.test(clean);
+  res.writeHead(200, { 'Content-Type': type, 'Cache-Control': fige ? 'public, max-age=31536000, immutable' : 'no-store', 'Content-Length': data.length });
   res.end(data);
   return true;
 }

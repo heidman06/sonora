@@ -6,6 +6,7 @@ import type {
 const MUS = '/api/mus'
 const POD = '/api/pod'
 const PIPED = '/api/piped'
+const GET_TIMEOUT_MS = 30000
 
 export class ApiError extends Error {
   status: number
@@ -33,7 +34,13 @@ export class Api {
     const headers = new Headers(init.headers)
     if (init.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json')
     if (withAuth && this.token) headers.set('Authorization', 'Bearer ' + this.token)
-    const res = await fetch(path, { ...init, headers, cache: 'no-store' })
+    // Lecture (GET) sans signal fourni : plafond de 30 s, pour qu'une connexion qui pend
+    // (réseau mobile, tunnel) se termine en erreur au lieu de laisser un écran figé.
+    // Les écritures (import, ajout en masse…) gardent leur durée libre.
+    let signal = init.signal
+    const method = (init.method || 'GET').toUpperCase()
+    if (!signal && method === 'GET' && typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') signal = AbortSignal.timeout(GET_TIMEOUT_MS)
+    const res = await fetch(path, { ...init, headers, cache: 'no-store', ...(signal ? { signal } : {}) })
     if (res.status === 401 && withAuth) this.onUnauthorized?.()
     return res
   }

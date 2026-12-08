@@ -3,7 +3,7 @@ import { downloadAll, downloadDel, downloadGet, downloadPut, lireManifest, manif
 import { storage, userKey } from '../lib/storage'
 import { tr } from '../lib/i18n'
 import { installSleep, type SleepMode } from './sleep'
-import { installCrossfade } from './crossfade'
+import { installCrossfade, type CrossfadeHandle } from './crossfade'
 import { attachEpisodeProgress } from './episodeProgress'
 import { hlsPlan } from './hlsPlan'
 import type { Account, AuthResponse, DownloadRecord, Lang, PlaylistSummary, Track } from '../lib/types'
@@ -84,6 +84,20 @@ function initialState(): PlayerState {
   }
 }
 
+// Préchargement mémoire : délai après le début de lecture / la modif de file,
+// et taille maximale tirée en RAM (au-delà, lecture réseau normale).
+const PRELOAD_DELAY_MS = 4000
+const PRELOAD_MAX_BYTES = 40 * 1024 * 1024
+const SILENT_WAV = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAESsAABErAAABAAgAZGF0YQAAAAA='
+
+function preloadable(t: Track | undefined): t is Track {
+  return !!t && !!t.id && t.kind !== 'episode'
+}
+
+function saveDataOn(): boolean {
+  try { return !!(navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData } catch { return false }
+}
+
 function fmt(sec: number): string {
   if (!sec || sec < 0) return '0:00'
   const m = Math.floor(sec / 60)
@@ -107,6 +121,8 @@ export class PlayerEngine {
   private preShuffle: Track[] | null = null
   private fadeMedia: HTMLAudioElement | null = null
   private fadeBlobUrl = ''
+  private fadeBlobId = ''
+  private xfade: CrossfadeHandle | null = null
   private sleepHalted = false
   private onToast: ToastFn | null = null
 
@@ -131,11 +147,11 @@ export class PlayerEngine {
       expire: () => { this.sleepHalted = true; this.media.pause(); this.patch({ playing: false, sleep: { mode: 'off', endsAt: 0 } }); this.toast(tr(this.state.lang, 'sleepDone')) },
       endStop: () => { this.sleepHalted = true; this.media.pause(); this.patch({ playing: false, sleep: { mode: 'off', endsAt: 0 } }); this.toast(tr(this.state.lang, 'sleepDone')) },
     })
-    installCrossfade({
+    this.xfade = installCrossfade({
       media: this.media,
       read: () => ({ hls: this.state.hls, repeat: this.state.repeat, currentTime: this.state.currentTime, duration: this.state.duration, volume: this.state.volume, sleepMode: this.state.sleep.mode, sleepEndsAt: this.state.sleep.endsAt, sleepHalted: this.sleepHalted }),
       fade: () => (this.state.current?.kind === 'episode' ? 0 : this.state.crossfade),
-      next: () => { const n = this.state.queue[this.currentIndex() + 1]; return n ? { id: n.id, duration: n.duration || 0 } : null },
+      next: () => { const n = this.state.queue[this.currentIndex() + 1]; return n && n.kind !== 'episode' ? { id: n.id, duration: n.duration || 0 } : null },
       startSecondary: async (src) => {
         if (!this.fadeMedia) {
           this.fadeMedia = document.createElement('audio')
@@ -147,9 +163,12 @@ export class PlayerEngine {
           document.body.appendChild(this.fadeMedia)
         }
         const nxt = this.state.queue[this.currentIndex() + 1]
-        const id = nxt?.id
-        const rec = id ? await downloadGet(id).catch(() => null) : null
-        if (rec?.blob) { this.revokeFadeBlob(); this.fadeBlobUrl = URL.createObjectURL(rec.blob); this.fadeMedia.src = this.fadeBlobUrl }
+        const id = nxt?.id || ''
+        // Le titre préchargé en mémoire sert aussi au fondu (pas de réseau au moment critique).
+        const pre = id ? this.takePreload(id) : ''
+        const rec = id && !pre ? await downloadGet(id).catch(() => null) : null
+        if (pre) { this.revokeFadeBlob(); this.fadeBlobUrl = pre; this.fadeBlobId = id; this.fadeMedia.src = pre }
+        else if (rec?.blob && rec.blob.size > 0) { this.revokeFadeBlob(); this.fadeBlobUrl = URL.createObjectURL(rec.blob); this.fadeBlobId = id; this.fadeMedia.src = this.fadeBlobUrl }
         else this.fadeMedia.src = src
         this.fadeMedia.load()
         return this.fadeMedia
@@ -157,29 +176,64 @@ export class PlayerEngine {
       relay: async (position) => {
         const idx = this.currentIndex() + 1
         const track = this.state.queue[idx]
-        if (!track) throw new Error('no next')
-        const src = this.fadeMedia ? this.fadeMedia.src : ''
-        if (this.fadeMedia) this.fadeMedia.pause()
+        const fade = this.fadeMedia
+        const stopFade = (): void => { if (fade) { fade.pause(); fade.removeAttribute('src'); fade.load() } }
+        if (!track) {
+          // Primaire encore là : simple abandon. Déjà terminé : on enchaîne normalement.
+          if (!this.media.ended) throw new Error('no next')
+          stopFade(); this.media.volume = this.state.volume
+          window.setTimeout(() => this.playNext(true), 0)
+          return
+        }
+        const src = fade ? fade.src : ''
         this.revokeBlob()
-        if (this.fadeBlobUrl) { this.blobUrl = this.fadeBlobUrl; this.fadeBlobUrl = ''; this.media.src = this.blobUrl }
+        if (this.fadeBlobUrl) { this.blobUrl = this.fadeBlobUrl; this.fadeBlobUrl = ''; this.fadeBlobId = ''; this.media.src = this.blobUrl }
         else this.media.src = src
         this.media.load()
         try { this.media.currentTime = position } catch { /* noop */ }
+        // Le secondaire reste audible pendant que le principal démarre en silence, puis se
+        // recale sur lui : bascule sans trou (avant : pause du secondaire d'abord → blanc).
+        this.media.volume = 0
+        try { await this.media.play() } catch {
+          // Le primaire est déjà remplacé : plus d'« abandon » possible. Repli sur
+          // l'enchaînement normal du titre suivant, pour ne jamais rester muet et désynchronisé.
+          stopFade(); this.media.volume = this.state.volume
+          window.setTimeout(() => {
+            const qi = this.state.queue.findIndex((t) => t.id === track.id)
+            if (qi >= 0) void this.playTrack(track, this.state.queue, qi)
+            else this.playNext(true)
+          }, 0)
+          return
+        }
+        if (fade && !fade.paused) {
+          try { this.media.currentTime = fade.currentTime } catch { /* noop */ }
+          await new Promise<void>((r) => {
+            const t = window.setTimeout(r, 250)
+            this.media.addEventListener('seeked', () => { window.clearTimeout(t); r() }, { once: true })
+          })
+        }
         this.media.volume = this.state.volume
-        await this.media.play()
+        stopFade()
         if (this.sleepHalted) {
           this.media.pause()
           this.patch({ playing: false, sleep: { mode: 'off', endsAt: 0 } })
           this.toast(tr(this.state.lang, 'sleepDone'))
           return // pas d'historique fantôme ni de reprise sur le suivant
         }
-        this.patch({ current: track, currentTime: position, duration: track.duration || this.state.duration })
+        this.patch({ current: track, currentTime: this.media.currentTime || position, duration: track.duration || this.state.duration })
         this.persistQueue()
         this.api.pushHistory(track)
         this.updateMediaSession()
         this.prefetchNext()
       },
-      abandon: () => { if (this.fadeMedia) this.fadeMedia.pause(); this.revokeFadeBlob(); this.media.volume = this.state.volume },
+      abandon: () => {
+        if (this.fadeMedia) { this.fadeMedia.pause(); this.fadeMedia.removeAttribute('src'); this.fadeMedia.load() }
+        // Le blob du titre suivant n'est pas jeté : il resservira à l'enchaînement normal.
+        if (this.fadeBlobUrl && this.fadeBlobId && !this.preload) { this.preload = { id: this.fadeBlobId, url: this.fadeBlobUrl }; this.fadeBlobUrl = '' }
+        this.fadeBlobId = ''
+        this.revokeFadeBlob()
+        this.media.volume = this.state.volume
+      },
       rampTick: (a, b) => { this.media.volume = a; if (this.fadeMedia) this.fadeMedia.volume = b },
     })
     document.addEventListener('pointerdown', this.unlock, { capture: true, once: true })
@@ -196,7 +250,9 @@ export class PlayerEngine {
   getSnapshot = (): PlayerState => this.state
 
   private patch(patch: Partial<PlayerState>): void {
-    try { document.documentElement.dataset.playing = (patch.playing ?? this.state.playing) ? '1' : '0' } catch (e) { /* noop */ }
+    // Écrit seulement si la valeur change : patch() tourne 4×/s pendant la lecture et
+    // une écriture sur <html> peut invalider le style de tout le document.
+    try { const v = (patch.playing ?? this.state.playing) ? '1' : '0'; const d = document.documentElement.dataset; if (d.playing !== v) d.playing = v } catch (e) { /* noop */ }
     this.state = { ...this.state, ...patch }
     for (const listener of this.listeners) listener()
   }
@@ -227,16 +283,19 @@ export class PlayerEngine {
     } else {
       this.api.setToken(this.state.token)
     }
-    await this.loadLocalUser()
-    if (this.state.token) {
-      this.api.me().catch(() => { /* offline token is fine */ })
-      await this.refreshLibrary()
-    }
     // Reouverture a froid : jamais de lecture automatique (iOS peut restaurer la
     // session media). On garde la file/le titre pour reprise manuelle, sans src.
+    // Fait AVANT d'afficher l'app : un « play » tapé pendant le rafraîchissement
+    // de la bibliothèque ne doit plus être coupé par cette remise à zéro.
     this.media.pause()
     this.media.removeAttribute('src')
+    await this.loadLocalUser()
     this.patch({ ready: true, playing: false, loadingTrack: '' })
+    // L'interface s'affiche tout de suite avec le cache local ; le réseau complète ensuite.
+    if (this.state.token) {
+      this.api.me().catch(() => { /* offline token is fine */ })
+      void this.refreshLibrary().catch(() => { /* cache local conservé */ })
+    }
   }
 
   private async loadLocalUser(): Promise<void> {
@@ -291,9 +350,11 @@ export class PlayerEngine {
   async setActiveUser(name: string): Promise<void> {
     const acc = this.state.accounts.find((a) => a.user === name)
     if (!acc) return
+    this.cancelFade()
     // Stop the previous account's audio before swapping state (no UI/audio desync).
     this.media.pause()
     this.revokeBlob()
+    this.resetPreload()
     this.media.removeAttribute('src')
     this.media.load()
     this.hls.active = false
@@ -316,7 +377,9 @@ export class PlayerEngine {
     storage.del('user')
     storage.del('token')
     this.api.setToken('')
+    this.cancelFade()
     this.media.pause()
+    this.resetPreload()
     this.patch({ user: '', token: '', accounts, playlists: [], likes: [], queue: [], current: null, playing: false })
   }
 
@@ -389,11 +452,94 @@ export class PlayerEngine {
   private persistQueue(): void {
     storage.set(userKey(this.state.user, 'queue'), this.state.queue)
     storage.set(userKey(this.state.user, 'qi'), Math.max(0, this.state.queue.findIndex((t) => t.id === this.state.current?.id)))
+    this.schedulePreload()
+  }
+
+  // ---------- préchargement mémoire du titre suivant (mode direct) ----------
+  // Le titre n+1 est tiré en blob pendant la lecture du titre n : la transition
+  // (fin naturelle, « suivant », fondu) ne touche plus le réseau. Un seul blob
+  // en attente ; délai de 4 s pour ne rien tirer pendant un zapping rapide.
+  private preload: { id: string; url: string } | null = null
+  private preloadCtl: AbortController | null = null
+  private preloadingId = ''
+  private preloadTimer: number | null = null
+
+  /** Titre qui suivra naturellement le titre courant (file directe, répétition « tout » comprise). */
+  private upcoming(): Track | undefined {
+    const queue = this.state.queue
+    if (!this.state.current || queue.length < 2) return undefined
+    const idx = queue.findIndex((t) => t.id === this.state.current?.id)
+    if (idx < 0) return undefined
+    if (idx + 1 < queue.length) return queue[idx + 1]
+    return this.state.repeat === 'all' ? queue[0] : undefined
+  }
+
+  private schedulePreload(): void {
+    if (this.preloadTimer) { window.clearTimeout(this.preloadTimer); this.preloadTimer = null }
+    const next = this.upcoming()
+    const keep = (id: string) => id === next?.id || id === this.state.current?.id
+    // Un blob ou un téléchargement devenu inutile (file modifiée, saut) est libéré tout de suite.
+    if (this.preload && !keep(this.preload.id)) this.dropPreload()
+    // Téléchargement en cours d'un titre qui n'est plus « le suivant » (y compris s'il vient de
+    // devenir le courant : le lecteur le tire déjà lui-même) : on coupe pour ne pas doubler le débit.
+    if (this.preloadCtl && this.preloadingId !== next?.id) { this.preloadCtl.abort(); this.preloadCtl = null; this.preloadingId = '' }
+    if (!preloadable(next) || this.hls.active) return
+    if (this.preload?.id === next.id || this.preloadingId === next.id) return
+    const id = next.id
+    this.preloadTimer = window.setTimeout(() => { this.preloadTimer = null; void this.runPreload(id) }, PRELOAD_DELAY_MS)
+  }
+
+  private async runPreload(id: string): Promise<void> {
+    const next = this.upcoming()
+    if (!preloadable(next) || next.id !== id || this.hls.active) return
+    if (this.preload?.id === id || this.preloadingId === id) return
+    if (saveDataOn()) return
+    this.preloadCtl?.abort()
+    const ctl = new AbortController()
+    this.preloadCtl = ctl
+    this.preloadingId = id
+    try {
+      const rec = await downloadGet(id).catch(() => null)
+      if (rec?.blob && rec.blob.size > 0) return // déjà hors ligne : startDirect le lira depuis IDB
+      const res = await fetch(this.srcOf(next), { signal: ctl.signal })
+      if (!res.ok) return
+      const len = Number(res.headers.get('content-length') || 0)
+      if (len > PRELOAD_MAX_BYTES) { ctl.abort(); return }
+      const blob = await res.blob()
+      if (ctl.signal.aborted || !blob.size || blob.size > PRELOAD_MAX_BYTES) return
+      if (this.upcoming()?.id !== id) return // la file a changé (ou le titre a déjà démarré) entre-temps
+      this.dropPreload()
+      this.preload = { id, url: URL.createObjectURL(blob) }
+    } catch { /* réseau / annulation : la transition passera par le chemin normal */ }
+    finally { if (this.preloadCtl === ctl) { this.preloadCtl = null; this.preloadingId = '' } }
+  }
+
+  /** Reprend le blob préchargé de `id` (propriété transférée à l'appelant). */
+  private takePreload(id: string): string {
+    if (!this.preload || this.preload.id !== id) return ''
+    const url = this.preload.url
+    this.preload = null
+    return url
+  }
+
+  /** Toute action de l'utilisateur sur la lecture ou la file interrompt un fondu en cours. */
+  private cancelFade(): void { this.xfade?.cancel() }
+
+  private dropPreload(): void {
+    if (this.preload) { URL.revokeObjectURL(this.preload.url); this.preload = null }
+  }
+
+  /** Changement de compte / déconnexion : rien du compte précédent ne reste en mémoire. */
+  private resetPreload(): void {
+    if (this.preloadTimer) { window.clearTimeout(this.preloadTimer); this.preloadTimer = null }
+    if (this.preloadCtl) { this.preloadCtl.abort(); this.preloadCtl = null; this.preloadingId = '' }
+    this.dropPreload()
   }
 
   async playTrack(track: Track, queue?: Track[], index = 0): Promise<void> {
     this.bootGestureArmed = true
     if (!track || !track.id) { this.toast(tr(this.state.lang, 'toastTrackNotFound')); return }
+    this.cancelFade()
     this.sleepHalted = false // intention de lecture utilisateur : le crossfade redevient opérant
     const nextQueue = queue ? queue.slice() : (this.state.queue.some((t) => t.id === track.id) ? this.state.queue : (this.state.queue.length && this.state.queue[0].kind !== track.kind ? [track] : [track, ...this.state.queue]))
     const qi = queue ? index : Math.max(0, nextQueue.findIndex((t) => t.id === track.id))
@@ -436,6 +582,20 @@ export class PlayerEngine {
 
   private async startDirect(track: Track): Promise<void> {
     try {
+      // Titre déjà préchargé en mémoire : départ immédiat, aucun aller-retour réseau ni IDB.
+      const pre = this.takePreload(track.id)
+      if (pre) {
+        this.revokeBlob()
+        this.blobUrl = pre
+        this.media.src = pre
+        this.applyRateForKind()
+        this.setupEpisode(track)
+        await this.playMedia()
+        this.prefetchNext()
+        // Le préchargement n'a lieu que sans copie IDB : titre marqué hors ligne mais blob perdu → on le retélécharge.
+        if (lireManifest().some((m) => m.id === track.id)) void this.downloadTrack(track)
+        return
+      }
       const rec = await downloadGet(track.id).catch(() => null)
       if (rec?.blob && rec.blob.size > 0) {
         this.revokeBlob()
@@ -573,7 +733,7 @@ export class PlayerEngine {
       this.updatePositionState()
       return
     }
-    if (this.media.currentTime > 4) { this.media.currentTime = 0; return }
+    if (this.media.currentTime > 4) { this.cancelFade(); this.media.currentTime = 0; return }
     const queue = this.state.queue
     if (!queue.length) return
     const idx = Math.max(0, queue.findIndex((t) => t.id === this.state.current?.id))
@@ -584,7 +744,8 @@ export class PlayerEngine {
   togglePlay(): void {
     this.bootGestureArmed = true
     this.intentPlay = true
-    if (!this.media.src) {
+    const src = this.media.getAttribute('src') || ''
+    if (!src || src === SILENT_WAV) {
       if (this.state.queue.length) {
         const first = this.state.current || this.state.queue[0]
         const qi = Math.max(0, this.state.queue.findIndex((t) => t.id === first.id))
@@ -593,10 +754,11 @@ export class PlayerEngine {
       return
     }
     if (this.media.paused) { this.sleepHalted = false; void this.playMedia() }
-    else { this.media.pause(); this.patch({ playing: false }) }
+    else { this.cancelFade(); this.media.pause(); this.patch({ playing: false }) }
   }
 
   seekRatio(ratio: number): void {
+    this.cancelFade()
     const r = Math.max(0, Math.min(1, ratio))
     if (this.hls.active) {
       const idx = Math.max(0, this.hls.queue.findIndex((t) => t.id === this.state.current?.id))
@@ -617,12 +779,15 @@ export class PlayerEngine {
   }
 
   cycleRepeat(): void {
+    this.cancelFade()
     const next: Repeat = this.state.repeat === 'off' ? 'all' : this.state.repeat === 'all' ? 'one' : 'off'
     storage.set('repeat', next)
     this.patch({ repeat: next })
+    this.schedulePreload() // « tout » en fin de file : le 1er titre devient le suivant
   }
 
   removeFromQueue(index: number): void {
+    this.cancelFade()
     const queue = this.state.queue.slice()
     if (index < 0 || index >= queue.length) return
     const wasCurrent = this.state.current?.id === queue[index]?.id
@@ -645,6 +810,7 @@ export class PlayerEngine {
   }
 
   moveQueue(from: number, to: number): void {
+    this.cancelFade()
     const queue = this.state.queue.slice()
     if (from === to || from < 0 || to < 0 || from >= queue.length || to >= queue.length) return
     const [track] = queue.splice(from, 1)
@@ -657,6 +823,7 @@ export class PlayerEngine {
   }
 
   toggleShuffle(): void {
+    this.cancelFade()
     const shuffle = !this.state.shuffle
     let queue: Track[]
     if (shuffle) { this.preShuffle = this.state.queue.slice(); queue = shuffleArray(this.state.queue) }
@@ -669,6 +836,7 @@ export class PlayerEngine {
   }
 
   clearQueue(): void {
+    this.cancelFade()
     const cur = this.state.current
     const queue = cur ? [cur] : []
     this.patch({ queue })
@@ -710,6 +878,7 @@ export class PlayerEngine {
   setSwUpdate(v: boolean): void { this.patch({ swUpdate: v }) }
 
   seekTo(seconds: number): void {
+    this.cancelFade()
     if (this.hls.active) {
       const idx = Math.max(0, this.hls.queue.findIndex((t) => t.id === this.state.current?.id))
       const off = this.hls.offsets[idx] || 0
@@ -728,6 +897,7 @@ export class PlayerEngine {
   }
 
   playNextInQueue(track: Track): void {
+    this.cancelFade()
     const queue = this.state.queue.slice()
     const idx = this.state.current ? queue.findIndex((t) => t.id === this.state.current?.id) : -1
     queue.splice(idx + 1, 0, track)
@@ -844,12 +1014,14 @@ export class PlayerEngine {
     const arm = () => { this.bootGestureArmed = true }
     document.addEventListener('pointerdown', arm, { once: true })
     document.addEventListener('keydown', arm, { once: true })
-    this.media.addEventListener('play', () => { if (!this.bootGestureArmed) { this.media.pause(); this.patch({ playing: false }); return } this.patch({ playing: true }); this.prefetchNext(); if ('mediaSession' in navigator) { try { navigator.mediaSession.playbackState = 'playing' } catch { /* noop */ } } this.updatePositionState() })
+    this.media.addEventListener('play', () => { if (this.media.getAttribute('src') === SILENT_WAV) return; if (!this.bootGestureArmed) { this.media.pause(); this.patch({ playing: false }); return } this.patch({ playing: true }); this.prefetchNext(); if ('mediaSession' in navigator) { try { navigator.mediaSession.playbackState = 'playing' } catch { /* noop */ } } this.updatePositionState() })
     this.media.addEventListener('pause', () => { this.patch({ playing: false }); if ('mediaSession' in navigator) { try { navigator.mediaSession.playbackState = 'paused' } catch { /* noop */ } } this.updatePositionState() })
     this.media.addEventListener('playing', () => { this.patch({ playing: true, loadingTrack: '' }); this.clearStall() })
     this.media.addEventListener('waiting', () => this.armStall())
     this.media.addEventListener('stalled', () => this.armStall())
     this.media.addEventListener('ended', () => {
+      if (this.media.getAttribute('src') === SILENT_WAV) return // fin du son muet de déverrouillage
+      if (this.xfade?.takeOverEnded()) return // fondu en cours : le secondaire prend le relais
       if (this.hls.active) {
         if (this.state.repeat === 'all') { this.media.currentTime = 0; void this.media.play() }
         else if (this.state.repeat === 'one') { this.media.currentTime = this.hls.offsets[this.currentIndex()] || 0; void this.media.play() }
@@ -914,12 +1086,18 @@ export class PlayerEngine {
     if (this.stallTimer) { window.clearTimeout(this.stallTimer); this.stallTimer = null }
   }
 
+  // HEAD déjà envoyés (le serveur garde le titre résolu en cache) : un seul par titre.
+  private prefetched = new Set<string>()
+
   private prefetchNext(): void {
     const list = this.hls.active ? this.hls.queue : this.state.queue
     const idx = this.currentIndex()
+    if (this.prefetched.size > 200) this.prefetched.clear()
     for (let k = 1; k <= 2; k++) {
       const next = list[idx + k]
-      if (next?.id) fetch(this.srcOf(next), { method: 'HEAD' }).catch(() => {})
+      if (!next?.id || this.prefetched.has(next.id) || this.preload?.id === next.id) continue
+      this.prefetched.add(next.id)
+      fetch(this.srcOf(next), { method: 'HEAD' }).catch(() => { this.prefetched.delete(next.id) })
     }
   }
 
@@ -931,11 +1109,17 @@ export class PlayerEngine {
     if (this.fadeBlobUrl) { URL.revokeObjectURL(this.fadeBlobUrl); this.fadeBlobUrl = '' }
   }
 
+  // Déverrouillage audio iOS au premier contact. Ne doit jamais voler le premier « play » :
+  // inutile si un vrai titre est déjà chargé, et on ne nettoie que si le son muet est
+  // toujours la source (sinon le clic a déjà lancé un titre entre-temps).
   private unlock = (): void => {
     try {
-      const wav = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAESsAABErAAABAAgAZGF0YQAAAAA='
-      this.media.src = wav
-      void this.media.play().then(() => { this.media.pause(); this.media.removeAttribute('src'); this.media.load() }).catch(() => {})
+      if (this.media.getAttribute('src')) return
+      this.media.src = SILENT_WAV
+      void this.media.play().then(() => {
+        if (this.media.getAttribute('src') !== SILENT_WAV) return
+        this.media.pause(); this.media.removeAttribute('src'); this.media.load()
+      }).catch(() => {})
     } catch { /* noop */ }
   }
 

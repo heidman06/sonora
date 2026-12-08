@@ -48,18 +48,64 @@ export interface CrossfadeHost {
   rampTick(a: number, b: number): void
 }
 
+/** Délai maximal pour que le secondaire ait de quoi jouer avant d'abandonner le fondu. */
+export const READY_TIMEOUT_MS = 4000
+
+/**
+ * Attend que l'élément puisse jouer (readyState ≥ HAVE_FUTURE_DATA). Sans cette
+ * attente, play() sur un élément tout juste chargé émet aussitôt 'waiting' (spec
+ * HTML) et le fondu était abandonné avant même de commencer.
+ */
+export function waitReady(el: HTMLAudioElement, ms = READY_TIMEOUT_MS): Promise<boolean> {
+  const rs = (el as { readyState?: number }).readyState
+  if (typeof rs !== 'number' || rs >= 3) return Promise.resolve(true)
+  return new Promise((resolve) => {
+    let done = false
+    const end = (ok: boolean): void => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      el.removeEventListener('canplay', yes)
+      el.removeEventListener('canplaythrough', yes)
+      el.removeEventListener('error', no)
+      resolve(ok)
+    }
+    const yes = (): void => end(true)
+    const no = (): void => end(false)
+    const timer = setTimeout(no, ms)
+    el.addEventListener('canplay', yes)
+    el.addEventListener('canplaythrough', yes)
+    el.addEventListener('error', no)
+  })
+}
+
+export type CrossfadeHandle = (() => void) & {
+  /**
+   * Appelé par l'hôte sur 'ended' du primaire. true = le fondu en cours prend la
+   * main (relais immédiat sur le secondaire) et l'hôte ne doit PAS enchaîner
+   * lui-même ; false = rien en cours (ou pré-roll pas prêt, abandonné) → chemin normal.
+   */
+  takeOverEnded(): boolean
+  /**
+   * Action de l'utilisateur pendant un fondu (pause, saut, autre titre, file modifiée,
+   * recherche) : le fondu est abandonné, le primaire retrouve son volume. Sans effet sinon.
+   */
+  cancel(): void
+}
+
 /**
  * Listener 'timeupdate' additif ; armement → pré-roll secondaire → rampe
  * setInterval 100 ms sur fade secondes (égal-power) → host.relay(position du
  * secondaire) puis cleanup. waiting/error du secondaire → host.abandon().
  * Retourne une fonction de nettoyage (abandon si fondu en cours).
  */
-export function installCrossfade(host: CrossfadeHost): () => void {
+export function installCrossfade(host: CrossfadeHost): CrossfadeHandle {
   let active = false
   let gaveUp = false
   let ramp: ReturnType<typeof setInterval> | null = null
   let secondary: HTMLAudioElement | null = null
   let onBad: (() => void) | null = null
+  let relayNow: (() => void) | null = null
 
   const stopRamp = (): void => { if (ramp !== null) { clearInterval(ramp); ramp = null } }
   const detach = (): void => {
@@ -70,7 +116,7 @@ export function installCrossfade(host: CrossfadeHost): () => void {
     secondary = null
     onBad = null
   }
-  const finish = (): void => { stopRamp(); detach(); active = false }
+  const finish = (): void => { stopRamp(); detach(); relayNow = null; active = false }
   const fail = (): void => {
     if (!active) return
     gaveUp = true
@@ -89,27 +135,37 @@ export function installCrossfade(host: CrossfadeHost): () => void {
     if (!sec) { active = false; gaveUp = true; return }
     secondary = sec
     try { sec.volume = 0 } catch { /* noop */ }
+    // Pré-roll prêt avant play() : sinon 'waiting' immédiat → abandon systématique.
+    const ready = await waitReady(sec)
+    if (!active) return
+    if (!ready) { fail(); return }
     onBad = (): void => fail()
     sec.addEventListener('waiting', onBad)
     sec.addEventListener('error', onBad)
     try { await sec.play() } catch { fail(); return }
     if (!active) return
     const startedAt = Date.now()
+    let relayed = false
+    const doRelay = (): void => {
+      if (relayed) return
+      relayed = true
+      stopRamp()
+      host.rampTick(0, base)
+      const pos = secondary ? secondary.currentTime : 0
+      const settle = (ok: boolean): void => {
+        if (!active) return // déjà abandonné/nettoyé pendant le relais
+        if (!ok) gaveUp = true
+        finish()
+        if (!ok) host.abandon()
+      }
+      void Promise.resolve().then(() => host.relay(pos)).then(() => settle(true), () => settle(false))
+    }
+    relayNow = doRelay
     ramp = setInterval(() => {
       const t = Math.min(1, (Date.now() - startedAt) / (fade * 1000))
       const { a, b } = equalPower(t)
+      if (t >= 1) { doRelay(); return }
       host.rampTick(base * a, base * b)
-      if (t >= 1) {
-        stopRamp()
-        const pos = secondary ? secondary.currentTime : 0
-        const settle = (ok: boolean): void => {
-          if (!active) return // déjà abandonné/nettoyé pendant le relais
-          if (!ok) gaveUp = true
-          finish()
-          if (!ok) host.abandon()
-        }
-        void Promise.resolve().then(() => host.relay(pos)).then(() => settle(true), () => settle(false))
-      }
     }, 100)
   }
 
@@ -128,9 +184,19 @@ export function installCrossfade(host: CrossfadeHost): () => void {
   }
 
   host.media.addEventListener('timeupdate', tick)
-  return () => {
+  const cleanup = (): void => {
     host.media.removeEventListener('timeupdate', tick)
     if (active) fail()
     else finish()
   }
+  const takeOverEnded = (): boolean => {
+    if (!active) return false
+    // Le primaire s'est tu avant la fin de la rampe : le secondaire joue déjà, on relaie tout de suite.
+    if (relayNow) { relayNow(); return true }
+    // Pré-roll pas encore prêt : on renonce, l'hôte enchaîne normalement.
+    fail()
+    return false
+  }
+  const cancel = (): void => { if (active) fail() }
+  return Object.assign(cleanup, { takeOverEnded, cancel })
 }

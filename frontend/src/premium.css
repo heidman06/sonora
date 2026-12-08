@@ -528,3 +528,28 @@ button.lib-sort { height: 42px; padding: 0 12px; border: 0; border-radius: 14px;
   .pl-row:hover .tmenu { opacity: 1; }
 }
 @media (hover: none) { .pl-more { opacity: 1 !important; } }
+
+/* ================= BUREAU : contenu pleine largeur, aligné sur l'en-tête ================= */
+/* La colonne centrale n'est plus plafonnée à 1040 px ni centrée : elle occupe tout l'espace
+   entre la barre latérale et le panneau « en cours ». Les marges négatives compensent le
+   rembourrage (place pour les survols) et la gouttière de défilement, de sorte que le bord
+   gauche du contenu tombe sur la barre de recherche et le bord droit sur l'avatar. */
+@media (min-width: 1000px) {
+  .app .view { max-width: none; margin-inline: -18px -18px; padding-inline: 18px 8px; }
+}
+/* Très grands écrans : plus de colonnes plutôt que des tuiles étirées (selon la place
+   réellement disponible, panneau « en cours » ouvert ou non). */
+@media (min-width: 1700px) {
+  .quick-grid { grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
+  .reco-list { grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); }
+  .browse-grid { grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); }
+}
+
+/* ================= BUREAU : rien d'animé ni de flouté pour rien ================= */
+@media (min-width: 1000px) {
+  /* La liste défile SOUS l'en-tête dans son propre conteneur : rien ne passe derrière lui,
+     le flou sur fond opaque était invisible mais recalculé. */
+  .app .top.scrolled { -webkit-backdrop-filter: none; backdrop-filter: none; }
+  /* Le point du logo tourne comme un disque pendant la lecture, et se fige à l'arrêt. */
+  html:not([data-playing="1"]) .desktop-sidebar .brand-dot { animation-play-state: paused; }
+}
