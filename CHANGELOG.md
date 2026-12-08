@@ -1,5 +1,18 @@
 # Changelog
 
+## v2.26.1 - 2026-12-08
+- **iPhone : plus de titre muet qui défile.** En file iOS (HLS), quand l'iPhone redemandait un titre encore en préparation, le serveur répondait par du silence de toute la durée du titre :
+  - la 2e requête attend désormais le vrai fichier ;
+  - avant de renoncer, le serveur retente par le cache audio local ;
+  - un test reproduit le cas (deux requêtes simultanées).
+- **Titre indisponible (vidéo bloquée ou supprimée) sur iPhone :** l'app le détecte (`/musique/hls/etat/<id>`), affiche « Titre indisponible — suivant » et passe au suivant au lieu de faire défiler 4 minutes de silence. Relire ce silence ne relance plus yt-dlp à chaque requête.
+- **Pochette introuvable :** tuile graphite avec une note au lieu de l'icône d'image cassée :
+  - partout : lignes, mix, accueil, lecteurs, panneau « En cours » ;
+  - sur l'écran verrouillé : icône Sonora.
+- **Exploitation :**
+  - le smoke test planifié (systemd, toutes les 15 min) échouait depuis au moins le 26/11 : lancé depuis `/`, il ne trouvait pas `./data` ;
+  - les erreurs yt-dlp sont journalisées par la fin du message (la ligne `ERROR`).
+
 ## v2.26.0 - 2026-12-08
 - **Bureau en « Graphite + verre »** (≥ 1000 px, thème sombre ; le mobile et le thème clair ne changent pas) :
   - structure en graphite mat : barre latérale pleine hauteur #111, zone centrale #161616, cartes #1a1a1a, commandes « en relief » ;

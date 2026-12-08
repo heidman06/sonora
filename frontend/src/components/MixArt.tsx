@@ -1,4 +1,4 @@
-import { artOf } from '../lib/img'
+import { Art } from './Art'
 import { Icon } from './Icon'
 
 // Mosaïque 2x2 façon Spotify (design mixes X3) ; 4 img lazy, zéro dépendance.
@@ -30,7 +30,7 @@ export function MixArt({ cover, moodId }: { cover: string[]; moodId?: string }) 
   }
   return (
     <div className="mix-art" aria-hidden="true">
-      {[0, 1, 2, 3].map((i) => (covers[i] ? <img key={i} src={artOf(covers[i], 'mq')} alt="" loading="lazy" /> : <span key={i} className="mix-art-empty" />))}
+      {[0, 1, 2, 3].map((i) => (covers[i] ? <Art key={i} id={covers[i]} size="mq" /> : <span key={i} className="mix-art-empty" />))}
     </div>
   )
 }

@@ -6,8 +6,12 @@ const YT_SIZES: Record<string, string> = { mq: '320x180', hq: '480x360', sd: '64
 /**
  * Pochette : URL absolue (iOS ne résout pas toujours les chemins relatifs) et taille réelle
  * déclarée. Repli sur la vignette same-origin du proxy /api/img pour un titre sans `thumb`.
+ * `artMissing` (vidéo supprimée : YouTube n'a plus d'image) → icône Sonora plutôt qu'un carré vide.
  */
-export function mediaArtwork(t: Track, base: string): MediaImage[] {
+export function mediaArtwork(t: Track, base: string, artMissing = false): MediaImage[] {
+  if (artMissing && t.kind !== 'episode') {
+    try { return [{ src: new URL('icon-maskable-512.png', base).href, sizes: '512x512', type: 'image/png' }] } catch { return [] }
+  }
   const raw = t.thumb || (t.kind !== 'episode' && t.id ? '/api/img/vi/' + t.id + '/mqdefault.jpg' : '')
   if (!raw) return []
   let src = ''

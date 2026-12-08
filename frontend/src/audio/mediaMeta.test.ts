@@ -22,6 +22,12 @@ describe('mediaArtwork', () => {
   it('épisode sans image : aucune pochette (pas de vignette YouTube fabriquée)', () => {
     expect(mediaArtwork({ id: 'ep-1', title: 'E', kind: 'episode' }, BASE)).toEqual([])
   })
+
+  it('vidéo supprimée (plus aucune vignette) : icône Sonora de l\'app', () => {
+    expect(mediaArtwork({ id: 'abcdefghijk', title: 'T', thumb: '/api/img/vi/abcdefghijk/mqdefault.jpg' }, BASE, true)).toEqual([
+      { src: 'https://exemple.test:8443/musique/icon-maskable-512.png', sizes: '512x512', type: 'image/png' },
+    ])
+  })
 })
 
 describe('documentTitleFor', () => {

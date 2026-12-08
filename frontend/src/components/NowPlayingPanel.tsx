@@ -4,10 +4,10 @@ import { usePlayerSelector } from '../audio/usePlayer'
 import { engine } from '../audio/engine'
 import type { Lang, Track } from '../lib/types'
 import { tr } from '../lib/i18n'
-import { artOf } from '../lib/img'
 import { fetchLyrics } from '../lib/lyrics'
 import { parseLrc } from '../lib/lrc'
 import { formatTime } from '../lib/time'
+import { Art } from './Art'
 import { Icon } from './Icon'
 
 interface Props { lang: Lang; state: UiState; onQueue: () => void }
@@ -16,7 +16,7 @@ interface Props { lang: Lang; state: UiState; onQueue: () => void }
 const NpRow = memo(function NpRow({ track, index, onPlay }: { track: Track; index: number; onPlay: (t: Track, i: number) => void }) {
   return (
     <button className="np-row" type="button" onClick={() => onPlay(track, index)}>
-      <img className="np-art" src={artOf(track.id, 'mq')} alt="" loading="lazy" />
+      <Art id={track.kind === 'episode' ? '' : track.id} fallback={track.kind === 'episode' ? track.thumb : undefined} size="mq" className="np-art" />
       <span className="np-txt">
         <span className="np-title">{track.title}</span>
         <span className="np-sub">{track.artist || ''}</span>
@@ -50,7 +50,7 @@ export function NowPlayingPanel({ lang, state, onQueue }: Props) {
   const nextRows = idx >= 0 ? queue.slice(idx + 1, idx + 6).map((t, i) => ({ t, i: idx + 1 + i })) : []
   return (
     <aside className="np-panel" id="np-panel">
-      <img className="np-art" src={artOf(current.id, 'mq')} alt="" />
+      <Art id={current.kind === 'episode' ? '' : current.id} fallback={current.kind === 'episode' ? current.thumb : undefined} size="mq" className="np-art" eager />
       <div className="np-meta">
         <div className="np-title">{current.title}</div>
         <div className="np-artist">{current.artist || ''}</div>

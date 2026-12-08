@@ -9,7 +9,6 @@ import type { MenuExtra } from '../components/ActionSheet'
 import { storage, userKey } from '../lib/storage'
 import { tr, hello, dateLabel } from '../lib/i18n'
 import { navigate } from '../lib/hooks'
-import { artOf } from '../lib/img'
 import { Icon } from '../components/Icon'
 import { Art } from '../components/Art'
 
@@ -192,7 +191,7 @@ export function HomeView({ lang, state, onPlay, onMenu }: Props) {
           {quick.map((q) => (
             <button key={q.key} className="qt lt" type="button" onClick={q.go}>
               {q.cover
-                ? <img className="qt-art" src={artOf(q.cover, 'mq')} alt="" loading="lazy" />
+                ? <Art id={q.cover} size="mq" className="qt-art" />
                 : <span className={'qt-art qt-ico tone-' + (q.tone || 'rose')}><Icon name={q.icon || 'note'} size={20} /></span>}
               <span className="qt-txt"><b>{q.label}</b><span>{q.sub}</span></span>
               {q.playable && <span className="qt-play pearl" aria-hidden="true"><Icon name="play" size={14} /></span>}

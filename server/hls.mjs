@@ -38,81 +38,70 @@ function elaguer(d) {
   } catch (e) {}
 }
 
-function genererTs(id, d, port, ffmpeg) {
-  if (enCours.has(id)) return enCours.get(id);
+// enCours : id → Promise<string|null> (chemin du .ts complet, ou null si la génération a échoué).
+// Une seule forme de valeur : une requête concurrente attend le fichier, jamais un booléen.
+function tsPret(d, id) {
   const dest = join(d, id + '.ts');
-  if (existsSync(dest) && statSync(dest).size > 1000) return Promise.resolve(dest);
-  const tmp = dest + '.part';
-  const p = new Promise((resolve, reject) => {
-    const src = (urlPleineCachee(id) || {}).url || ('http://127.0.0.1:' + port + '/musique/dl/' + id);
-    const ff = spawn(ffmpeg, ['-y', '-loglevel', 'error', '-probesize', '32768', '-analyzeduration', '0', '-i', src, '-vn', '-c:a', 'copy', '-f', 'mpegts', tmp], { stdio: 'ignore' });
-    const minuteur = setTimeout(() => { try { ff.kill('SIGKILL'); } catch (e) {} }, 120000);
-    ff.on('close', (code) => {
-      clearTimeout(minuteur);
-      try {
-        if (code === 0 && statSync(tmp).size > 1000) {
-          renameSync(tmp, dest);
-          elaguer(d);
-          resolve(dest);
-        } else {
-          try { unlinkSync(tmp); } catch (e) {}
-          reject(new Error('ffmpeg HLS'));
-        }
-      } catch (e) { reject(e); }
-    });
-    ff.on('error', (e) => { clearTimeout(minuteur); reject(e); });
-  }).finally(() => enCours.delete(id));
-  enCours.set(id, p);
-  return p;
+  try { if (statSync(dest).size > 1000) return dest; } catch (e) {}
+  return null;
 }
 
+function sourceAudio(id, port, local) {
+  const directe = local ? '' : ((urlPleineCachee(id) || {}).url || '');
+  return directe || ('http://127.0.0.1:' + port + '/musique/dl/' + id);
+}
 
-// Streaming progressif : on envoie le .ts dès les premiers octets produits par ffmpeg,
-// tout en écrivant le fichier en cache pour les lectures suivantes.
-function genererTsProgressif(req, res, id, d, port, ffmpeg) {
+// Un seul ffmpeg par titre. Avec `res`, le client reçoit le .ts dès les premiers octets
+// (démarrage rapide) pendant que le fichier s'écrit en cache pour les lectures suivantes.
+function produire(id, d, port, ffmpeg, opts) {
+  const res = (opts && opts.res) || null;
   const dest = join(d, id + '.ts');
-  if (existsSync(dest) && statSync(dest).size > 1000) { servirFichier(req, res, dest); return Promise.resolve(true); }
-  if (enCours.has(id)) {
-    return enCours.get(id).then((f) => { if (f) servirFichier(req, res, f); return true; }).catch(() => false);
-  }
   const tmp = dest + '.part';
-  const p = new Promise((resolve) => {
-    const src = (urlPleineCachee(id) || {}).url || ('http://127.0.0.1:' + port + '/musique/dl/' + id);
-    const ff = spawn(ffmpeg, ['-y', '-loglevel', 'error', '-probesize', '32768', '-analyzeduration', '0', '-i', src, '-vn', '-c:a', 'copy', '-f', 'mpegts', 'pipe:1'], { stdio: ['ignore', 'pipe', 'ignore'] });
+  let envoye = false;
+  const fichier = new Promise((resolve) => {
+    const ff = spawn(ffmpeg, ['-y', '-loglevel', 'error', '-probesize', '32768', '-analyzeduration', '0', '-i', sourceAudio(id, port, opts && opts.local), '-vn', '-c:a', 'copy', '-f', 'mpegts', 'pipe:1'], { stdio: ['ignore', 'pipe', 'ignore'] });
     const disque = createWriteStream(tmp);
+    disque.on('error', () => {});
     const minuteur = setTimeout(() => { try { ff.kill('SIGKILL'); } catch (e) {} }, 120000);
-    let entete = false, octets = 0, fini = false, clientParti = false;
+    let octets = 0, fini = false, clientParti = !res;
+    if (res) res.on('close', () => { clientParti = true; });
     const finir = (ok) => {
       if (fini) return;
       fini = true;
       clearTimeout(minuteur);
+      if (envoye && !clientParti && !res.writableEnded) { try { res.end(); } catch (e) {} }
+      // On ne rend la main qu'une fois le fichier renommé : les requêtes en attente le trouvent.
       disque.end(() => {
+        let f = null;
         try {
-          if (ok && statSync(tmp).size > 1000) { renameSync(tmp, dest); elaguer(d); }
+          if (ok && statSync(tmp).size > 1000) { renameSync(tmp, dest); elaguer(d); f = dest; silences.delete(id); }
           else unlinkSync(tmp);
         } catch (e) {}
+        resolve(f);
       });
-      resolve(entete);
     };
     ff.stdout.on('data', (c) => {
       octets += c.length;
-      if (!entete) {
-        try { res.writeHead(200, { 'Content-Type': 'video/mp2t', 'Cache-Control': 'public, max-age=86400' }); entete = true; } catch (e) { entete = false; }
+      if (!clientParti) {
+        if (!envoye) {
+          try { res.writeHead(200, { 'Content-Type': 'video/mp2t', 'Cache-Control': 'public, max-age=86400' }); envoye = true; } catch (e) { clientParti = true; }
+        }
+        if (envoye && !res.writableEnded) { try { res.write(c); } catch (e) { clientParti = true; } }
       }
-      if (!clientParti && !res.writableEnded) { try { res.write(c); } catch (e) { clientParti = true; } }
       if (!disque.writableEnded) disque.write(c);
     });
-    ff.on('close', (code) => {
-      const ok = code === 0 && octets > 1000;
-      if (entete && !clientParti && !res.writableEnded) { try { res.end(); } catch (e) {} }
-      finir(ok);
-    });
-    ff.on('error', () => { if (!entete) { try { res.writeHead(502).end(); } catch (e) {} } finir(false); });
-    res.on('close', () => { clientParti = true; });
-  }).finally(() => enCours.delete(id));
-  enCours.set(id, p);
-  return p;
+    ff.on('close', (code) => finir(code === 0 && octets > 1000));
+    ff.on('error', () => finir(false));
+  });
+  const suivi = fichier.finally(() => { if (enCours.get(id) === suivi) enCours.delete(id); });
+  enCours.set(id, suivi);
+  return { fichier: suivi, envoye: () => envoye };
 }
+
+// Titres servis en silence récemment (id → horodatage) : l'app iOS les saute au lieu
+// de faire défiler un titre muet. Effacé dès qu'une génération réussit.
+const silences = new Map();
+const SILENCE_TTL = 10 * 60 * 1000;
 
 function genererSilence(id, d, ffmpeg, duree) {
   // Separate name + short TTL: a transient failure must not silence a track forever.
@@ -138,6 +127,7 @@ function genererSilence(id, d, ffmpeg, duree) {
 }
 
 function servirFichier(req, res, fichier) {
+  if (res.destroyed || res.writableEnded || res.headersSent) return;
   const taille = statSync(fichier).size;
   try { utimesSync(fichier, new Date(), new Date()); } catch (e) {} // keep eviction LRU honest
   const portee = req.headers.range;
@@ -155,6 +145,46 @@ function servirFichier(req, res, fichier) {
   }
   res.writeHead(200, { 'Content-Type': 'video/mp2t', 'Content-Length': taille, 'Accept-Ranges': 'bytes', 'Cache-Control': 'public, max-age=86400' });
   createReadStream(fichier).pipe(res);
+}
+
+async function servirSegment(req, res, id, d, port, ffmpeg, duree) {
+  // 1. Déjà en cache.
+  let f = tsPret(d, id);
+  if (f) { servirFichier(req, res, f); return; }
+  // Silence servi il y a moins d'une minute : AVPlayer relit le segment par plages,
+  // on ne relance pas yt-dlp à chaque requête.
+  const t = silences.get(id);
+  if (t && Date.now() - t < 60 * 1000) {
+    try { servirFichier(req, res, await genererSilence(id, d, ffmpeg, duree)); return; } catch (e) {}
+  }
+  // 2. Génération déjà en cours (iOS ouvre souvent une 2e requête sur le même segment) :
+  //    on attend le fichier complet. Avant, cette requête recevait du silence.
+  if (enCours.has(id)) {
+    f = await enCours.get(id);
+    if (f) { servirFichier(req, res, f); return; }
+  } else {
+    // 3. Génération progressive : l'audio part dès les premiers octets.
+    const r = produire(id, d, port, ffmpeg, { res });
+    f = await r.fichier;
+    if (r.envoye()) return;
+    if (f) { servirFichier(req, res, f); return; }
+  }
+  if (res.destroyed || res.headersSent) return;
+  // 4. Second essai par la route audio locale (cache m4a / yt-dlp) : l'URL directe du
+  //    résolveur a pu expirer, ou l'audio était encore en cours de téléchargement.
+  await new Promise((r) => setTimeout(r, 1500));
+  f = tsPret(d, id) || await (enCours.get(id) || produire(id, d, port, ffmpeg, { local: true }).fichier);
+  if (f) { servirFichier(req, res, f); return; }
+  if (res.destroyed || res.headersSent) return;
+  // 5. Titre vraiment indisponible : silence de la durée annoncée pour que la file iOS
+  //    garde ses repères ; l'app le voit via /musique/hls/etat/<id> et passe au suivant.
+  try {
+    const s = await genererSilence(id, d, ffmpeg, duree);
+    silences.set(id, Date.now());
+    servirFichier(req, res, s);
+  } catch (e2) {
+    if (!res.headersSent) res.writeHead(502, { 'Content-Type': 'text/plain' }).end('segment indisponible');
+  }
 }
 
 export async function handleHls(req, res, path, url, opts) {
@@ -189,30 +219,27 @@ export async function handleHls(req, res, path, url, opts) {
 
   const m = /^seg\/([A-Za-z0-9_-]{11})\.ts$/.exec(rel);
   if (m) {
-    const id = m[1];
-    const d = dossierTs(dataDir);
     const n = Number(url.searchParams.get('d'));
     const duree = Number.isFinite(n) && n >= 5 ? Math.min(3600, Math.round(n)) : 240;
     try {
-      const ok = await genererTsProgressif(req, res, id, d, port, ffmpeg);
-      if (ok) return true;
-      const f = await genererSilence(id, d, ffmpeg, duree);
-      servirFichier(req, res, f);
+      await servirSegment(req, res, m[1], dossierTs(dataDir), port, ffmpeg, duree);
     } catch (e) {
-      // L'audio peut être encore en cours de téléchargement : on retente une fois avant de silencer.
-      try {
-        await new Promise((r) => setTimeout(r, 3000));
-        const f = await genererTs(id, d, port, ffmpeg);
-        servirFichier(req, res, f);
-      } catch (e1) {
-        try {
-          const f = await genererSilence(id, d, ffmpeg, duree);
-          servirFichier(req, res, f);
-        } catch (e2) {
-          res.writeHead(502, { 'Content-Type': 'text/plain' }).end('segment indisponible');
-        }
-      }
+      if (!res.headersSent) { try { res.writeHead(502, { 'Content-Type': 'text/plain' }).end('segment indisponible'); } catch (e2) {} }
     }
+    return true;
+  }
+
+  // État d'un segment pour l'app : { pret, silence }. Attend (20 s max) une génération en cours.
+  const e = /^etat\/([A-Za-z0-9_-]{11})$/.exec(rel);
+  if (e) {
+    const id = e[1];
+    const d = dossierTs(dataDir);
+    if (enCours.has(id)) await Promise.race([enCours.get(id), new Promise((r) => setTimeout(r, 20000))]);
+    const pret = !!tsPret(d, id);
+    const t = silences.get(id);
+    const silence = !pret && !!t && Date.now() - t < SILENCE_TTL;
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify({ pret, silence, enCours: enCours.has(id) }));
     return true;
   }
 

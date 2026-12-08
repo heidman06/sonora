@@ -6,7 +6,9 @@ import { installSleep, type SleepMode } from './sleep'
 import { installCrossfade, type CrossfadeHandle } from './crossfade'
 import { attachEpisodeProgress } from './episodeProgress'
 import { hlsPlan } from './hlsPlan'
+import { fetchSegmentState, watchHlsSegment } from './hlsSkip'
 import { documentTitleFor, mediaArtwork, wantsSeekButtons } from './mediaMeta'
+import { isArtMissing } from '../lib/img'
 import type { Account, AuthResponse, DownloadRecord, Lang, PlaylistSummary, Track } from '../lib/types'
 
 export const IS_IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
@@ -267,7 +269,22 @@ export class PlayerEngine {
     // Tout changement de titre (y compris suivant/précédent dans la file HLS iOS) met à jour
     // l'écran verrouillé ; updateMediaSession() ignore les appels sans changement réel.
     if ('current' in patch && patch.current !== prevCurrent) this.updateMediaSession()
+    // File iOS : chaque nouveau titre (auto, suivant, précédent) est vérifié côté serveur.
+    if ('current' in patch && this.hls.active && patch.current && patch.current.id !== prevCurrent?.id) this.checkHlsSegment(patch.current)
     for (const listener of this.listeners) listener()
+  }
+
+  // Titre indisponible en file iOS : le serveur sert du silence de la durée annoncée ; on le
+  // détecte via /musique/hls/etat/<id> et on passe au suivant au lieu d'avancer sur un titre muet.
+  private hlsCheckSeq = 0
+  private checkHlsSegment(track: Track): void {
+    if (!track.id || track.kind === 'episode') return
+    const seq = ++this.hlsCheckSeq
+    void watchHlsSegment(track.id, {
+      fetchState: fetchSegmentState,
+      still: () => seq === this.hlsCheckSeq && this.hls.active && this.state.current?.id === track.id,
+      onSilence: () => { this.toast(tr(this.state.lang, 'toastUnavailableNext')); this.playNext(true) },
+    })
   }
 
   private toast(message: string): void {
@@ -689,6 +706,8 @@ export class PlayerEngine {
         }
       }).catch(() => {})
       this.patch({ current: queue[index] || queue[0], queue, duration: durs[index] || 0, currentTime: 0, hls: true, loadingTrack: '' })
+      // Le titre cliqué garde souvent le même id que `current` : vérification explicite.
+      this.checkHlsSegment(queue[index] || queue[0])
       this.updatePositionState()
       this.prefetchNext()
       await this.playMedia()
@@ -1191,7 +1210,7 @@ export class PlayerEngine {
         title: t.title || 'Sonora',
         artist: t.artist || (episode ? t.showTitle || '' : ''),
         album: episode ? t.showTitle || '' : '',
-        artwork: mediaArtwork(t, document.baseURI),
+        artwork: mediaArtwork(t, document.baseURI, isArtMissing(t.id)),
       })
     } catch { /* noop */ }
     const set = (action: MediaSessionAction, handler: MediaSessionActionHandler | null): void => {

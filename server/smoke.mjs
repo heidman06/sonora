@@ -1,10 +1,13 @@
 #!/usr/bin/env node
 // Sonora - API and player smoke test. Exit code 0 if everything passes.
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 
 const BASE = process.env.SONORA_BASE || 'http://127.0.0.1:3011';
-const DATA = process.env.SONORA_DATA || './data';
+// systemd lance le script sans WorkingDirectory (cwd = /) : on retombe alors sur data/ à côté du script.
+const DATA = process.env.SONORA_DATA || (existsSync('./data/musique.db') ? './data' : join(dirname(fileURLToPath(import.meta.url)), 'data'));
 const results = [];
 let token = '';
 let recosFrais = false;
