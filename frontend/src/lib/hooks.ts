@@ -12,7 +12,7 @@ export function parseHash(hash: string): Route {
   const [name, ...rest] = clean.split('/')
   const id = rest.join('/')
   if (name === 'search') return { name: 'search', id: decodeURIComponent(id), tab: 'search' }
-  if (name === 'library') return { name: 'library', id: '', tab: 'library' }
+  if (name === 'library') return { name: 'library', id, tab: 'library' }
   if (name === 'playlist') return { name: 'playlist', id, tab: 'library' }
   if (name === 'artist') return { name: 'artist', id, tab: 'library' }
   if (name === 'liked') return { name: 'liked', id: '', tab: 'library' }

@@ -1,5 +1,14 @@
 # Changelog
 
+## v2.24.0 - 2026-12-08
+- Design **Liquid Glass premium** (bureau + mobile) : verre épais à reflet de bord et spéculaire teinté par la pochette sur la tab bar, le mini lecteur, la sidebar et le lecteur bureau ; « verre peint » sans flou sur les petits éléments (puces, segments, réglages).
+- Accueil : date + salutation, 6 accès rapides (titres aimés, mix, playlists, hors ligne, nouveaux épisodes), ambiances à pastilles, Pour toi avec « Tout lancer » et menu ⋯ (« Pas intéressé »).
+- Recherche : grand champ en verre avec « Coller », détection des liens Spotify / Apple Music / Deezer / YouTube avec import direct, récents supprimables, grille « Parcourir », meilleur résultat mis en avant.
+- Bibliothèque : filtres Tout / Playlists / Titres aimés / Téléchargés / Podcasts, tuiles Titres aimés et Hors ligne, listes automatiques, playlists en grille ou liste avec menu ⋯ (ouvrir, supprimer).
+- Feuille **Compte et réglages** derrière l'avatar (langue, fondu, thème, comptes, installation, version, déconnexion) ; recherche Ctrl/Cmd+K dans l'en-tête bureau.
+- Lecteur bureau : barre flottante à vague (décorative), paroles, file, volume ; ajout à une playlist, téléchargement et vitesse dans le menu ⋯ ; ±10 s réservé aux épisodes.
+- Petites feuilles sur bureau : voile d'arrière-plan réellement affiché (il restait enfermé dans la feuille).
+
 ## v2.23.0 - 2026-11-28
 - Chips d'ambiance (Accueil « Explorer par goût » et Recherche) : ils **lancent un mix** de titres (radio) au lieu d'ouvrir une recherche ; plus de navigation, la lecture démarre directement.
 - Requêtes d'ambiance **dans le temps** : année courante dynamique (2026) et libellés « Nouveautés » sans année figée ; MOODS_VERSION 4 (invalide le cache).

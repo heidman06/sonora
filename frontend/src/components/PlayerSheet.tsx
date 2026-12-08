@@ -31,6 +31,7 @@ interface Props {
   onRepeat: () => void
   onShuffle: () => void
   fmt: (seconds: number) => string
+  initialLyrics?: boolean
 }
 
 function SleepCountdown({ endsAt }: { endsAt: number }) {
@@ -49,7 +50,7 @@ export function PlayerSheet(props: Props) {
   const duration = usePlayerSelector((s) => s.duration)
   const volume = usePlayerSelector((s) => s.volume)
   const [drag, setDrag] = useState<number | null>(null)
-  const [showLyrics, setShowLyrics] = useState(false)
+  const [showLyrics, setShowLyrics] = useState(!!props.initialLyrics)
   useEffect(() => {
     if (!showLyrics) return
     const t = window.setTimeout(() => {

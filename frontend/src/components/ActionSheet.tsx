@@ -2,8 +2,11 @@ import type { Lang, Track } from '../lib/types'
 import { tr } from '../lib/i18n'
 import { Icon } from './Icon'
 
+export interface MenuExtra { key: string; icon: string; run: (t: Track) => void }
+
 interface Props {
   track: Track
+  extra?: MenuExtra | null
   lang: Lang
   onClose: () => void
   onPlayNext: (t: Track) => void
@@ -13,14 +16,15 @@ interface Props {
 }
 
 // Menu ⋯ par titre (design échelle C1, features F6) : chaque action ferme la feuille.
-export function ActionSheet({ track, lang, onClose, onPlayNext, onEnqueue, onAdd, onRadio }: Props) {
+export function ActionSheet({ track, extra, lang, onClose, onPlayNext, onEnqueue, onAdd, onRadio }: Props) {
   if (track.kind === 'episode') return null
-  const rows: Array<{ key: string; icon: 'next' | 'queue' | 'plus' | 'radio'; run: (t: Track) => void }> = [
+  const rows: Array<{ key: string; icon: string; run: (t: Track) => void }> = [
     { key: 'playNext', icon: 'next', run: onPlayNext },
     { key: 'addToQueue', icon: 'queue', run: onEnqueue },
     { key: 'addToPlaylist', icon: 'plus', run: onAdd },
     { key: 'startRadio', icon: 'radio', run: onRadio },
   ]
+  if (extra) rows.push(extra)
   return (
     <div className="sheet small-sheet" id="actionsheet">
       <div className="sheet-grab" />

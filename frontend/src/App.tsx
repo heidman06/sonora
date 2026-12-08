@@ -3,7 +3,7 @@ import { engine } from './audio/engine'
 import { usePlayerSelector, selectUiState } from './audio/usePlayer'
 import { shallowEqual } from './lib/selector'
 import { useHashRoute, useDynamicAmbient, useMediaQuery, navigate } from './lib/hooks'
-import { nextLang, langLabel, tr } from './lib/i18n'
+import { tr } from './lib/i18n'
 import type { Lang, Track } from './lib/types'
 import { storage } from './lib/storage'
 import { Icon } from './components/Icon'
@@ -26,9 +26,16 @@ import { MixesView } from './views/MixesView'
 import { PodcastsView } from './views/PodcastsView'
 import { PodcastShowView } from './views/PodcastShowView'
 import { PodNewView } from './views/PodNewView'
-import { ActionSheet } from './components/ActionSheet'
+import { ActionSheet, type MenuExtra } from './components/ActionSheet'
+import { AccountSheet } from './components/AccountSheet'
 import { UpdateBanner } from './components/UpdateBanner'
 import { applyUpdate } from './lib/sw'
+
+// Ctrl/Cmd+K et le champ du header bureau : ouvre Rechercher et donne le focus au champ.
+function openSearch(): void {
+  if (!/^#\/search/.test(window.location.hash)) navigate('#/search')
+  window.setTimeout(() => { (document.querySelector('.searchbar input') as HTMLInputElement | null)?.focus() }, 60)
+}
 
 export default function App() {
   // Partage PWA (share_target) : on récupère un lien Spotify/Apple/YouTube partagé vers Sonora.
@@ -54,6 +61,9 @@ export default function App() {
   const [addOpen, setAddOpen] = useState(false)
   const [addTrack, setAddTrack] = useState<Track | null>(null)
   const [actionTrack, setActionTrack] = useState<Track | null>(null)
+  const [actionExtra, setActionExtra] = useState<MenuExtra | null>(null)
+  const [accountOpen, setAccountOpen] = useState(false)
+  const [playerLyrics, setPlayerLyrics] = useState(false)
   const widePanel = useMediaQuery('(min-width: 1500px)')
   const [theme, setTheme] = useState<'dark' | 'light'>(() => storage.get('theme', 'dark') as 'dark' | 'light')
 
@@ -75,6 +85,9 @@ export default function App() {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault(); openSearch(); return
+      }
       if (target && target.matches('input,textarea,select,[contenteditable=true]')) return
       if (event.code === 'Space') {
         if (target && target.closest('button,a,[role="button"],select,summary')) return
@@ -119,6 +132,7 @@ export default function App() {
 
   const lang = state.lang as Lang
   const t = (key: string) => tr(lang, key)
+  const openMenu = (track: Track, extra?: MenuExtra) => { setActionTrack(track); setActionExtra(extra ?? null) }
 
   if (!state.ready) {
     return <div className="app" style={{ display: 'grid', placeItems: 'center', minHeight: '100vh', opacity: 0.7 }}>{t('loading')}</div>
@@ -143,33 +157,30 @@ export default function App() {
   ] as const
 
   return (
-    <div className="app" id="app">
-      <DesktopSidebar lang={lang} state={state} route={route} />
+    <div className="app" id="app" data-route={route.name}>
+      <DesktopSidebar lang={lang} state={state} route={route} onAccount={() => setAccountOpen(true)} />
       <header className="top" id="top">
         <div className="top-row">
           <a className="brand" href="#/listen" aria-label="Sonora">
             <span className="brand-dot" />
             <span className="brand-name">Sonora</span>
           </a>
+          <button className="top-search" type="button" onClick={openSearch}>
+            <Icon name="search" size={17} /><span>{t('searchFieldPlaceholder')}</span><kbd>Ctrl K</kbd>
+          </button>
           <div className="top-actions">
-            <button className="icon-btn lang-btn" aria-label={t('language')} onClick={() => engine.setLang(nextLang(lang))}>
-              <Icon name="globe" size={14} /><span>{langLabel(lang)}</span>
-            </button>
-            <button className="icon-btn theme-btn" aria-label={t('theme')} onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}>
-              <span className={'theme-ico' + (theme === 'light' ? ' light' : '')}>
-                <Icon name="sun" size={18} className="i-sun" />
-                <Icon name="moon" size={18} className="i-moon" />
-              </span>
+            <button className="avatar-btn" type="button" aria-label={t('account')} aria-haspopup="dialog" onClick={() => setAccountOpen(true)}>
+              {state.token && state.user ? state.user.slice(0, 1).toUpperCase() : <Icon name="user" size={18} />}
             </button>
           </div>
         </div>
       </header>
 
       <main className="view">
-        {route.name === 'listen' && <HomeView lang={lang} state={state} onPlay={play} />}
-        {route.name === 'search' && <SearchView lang={lang} state={state} query={route.id} onPlay={play} onMenu={setActionTrack} />}
+        {route.name === 'listen' && <HomeView lang={lang} state={state} onPlay={play} onMenu={openMenu} />}
+        {route.name === 'search' && <SearchView lang={lang} state={state} query={route.id} onPlay={play} onMenu={openMenu} />}
         {route.name === 'library' && (
-          <LibraryView lang={lang} state={state} onPlay={play} onLike={(track) => void engine.toggleLike(track)} onMenu={setActionTrack}
+          <LibraryView lang={lang} state={state} filter={route.id} onPlay={play} onLike={(track) => void engine.toggleLike(track)} onMenu={openMenu}
             onDeletePlaylist={(id) => { void engine.deletePlaylist(id) }} />
         )}
         {route.name === 'playlist' && (
@@ -186,7 +197,7 @@ export default function App() {
       {route.name === 'podnew' && <PodNewView lang={lang} state={state} />}
       </main>
 
-      <MiniPlayer state={state} lang={lang} onOpen={() => setPlayerOpen(true)} onToggle={() => engine.togglePlay()} onNext={() => engine.playNext(false)} />
+      <MiniPlayer state={state} lang={lang} onOpen={() => { setPlayerLyrics(false); setPlayerOpen(true) }} onToggle={() => engine.togglePlay()} onNext={() => engine.playNext(false)} />
 
       <nav className="tabs" id="tabs">
         {nav.map((item) => (
@@ -197,7 +208,7 @@ export default function App() {
       </nav>
 
       {playerOpen && state.current && (
-        <PlayerSheet state={state} lang={lang} closing={playerClosing} liked={state.likes.some((x) => x.id === state.current?.id)}
+        <PlayerSheet state={state} lang={lang} closing={playerClosing} initialLyrics={playerLyrics} liked={state.likes.some((x) => x.id === state.current?.id)}
           onClose={closePlayer} onToggle={() => engine.togglePlay()}
           onNext={() => engine.playNext(false)} onPrev={() => engine.playPrev()}
           onSeek={(ratio) => engine.seekRatio(ratio)} onVolume={(value) => engine.setVolume(value)}
@@ -210,7 +221,7 @@ export default function App() {
       {queueOpen && <QueueSheet lang={lang} state={state} onClose={() => setQueueOpen(false)} onPlay={play} fmt={(seconds) => engine.timeLabel(seconds)} />}
 
       {actionTrack && (
-        <ActionSheet track={actionTrack} lang={lang} onClose={() => setActionTrack(null)}
+        <ActionSheet track={actionTrack} extra={actionExtra} lang={lang} onClose={() => { setActionTrack(null); setActionExtra(null) }}
           onPlayNext={(t) => engine.playNextInQueue(t)} onEnqueue={(t) => engine.enqueue(t)}
           onAdd={(t) => { setAddTrack(t); setAddOpen(true) }} onRadio={(t) => void engine.startRadio(t.id)} />
       )}
@@ -222,7 +233,7 @@ export default function App() {
       )}
 
       <DesktopPlayer state={state} lang={lang} fmt={(seconds) => engine.timeLabel(seconds)}
-        onOpen={() => setPlayerOpen(true)} onToggle={() => engine.togglePlay()}
+        onOpen={() => { setPlayerLyrics(false); setPlayerOpen(true) }} onLyrics={() => { setPlayerLyrics(true); setPlayerOpen(true) }} onToggle={() => engine.togglePlay()}
         onNext={() => engine.playNext(false)} onPrev={() => engine.playPrev()}
         onSeek={(ratio) => engine.seekRatio(ratio)} onVolume={(value) => engine.setVolume(value)}
         onQueue={() => setQueueOpen(true)} onLike={() => state.current && void engine.toggleLike(state.current)}
@@ -231,6 +242,7 @@ export default function App() {
 
       {widePanel && state.current && <NowPlayingPanel lang={lang} state={state} onQueue={() => setQueueOpen(true)} />}
 
+      {accountOpen && <AccountSheet state={state} lang={lang} theme={theme} onTheme={setTheme} onClose={() => setAccountOpen(false)} />}
       {state.toast && <div className="toast" role="status" aria-live="polite">{state.toast}</div>}
       {state.authError && !state.token && (
         <div className="session-banner" role="alert">{state.authError} <a href="#/library">{t('signIn')}</a></div>

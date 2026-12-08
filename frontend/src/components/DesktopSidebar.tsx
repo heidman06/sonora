@@ -5,9 +5,9 @@ import { tr } from '../lib/i18n'
 import { Icon } from './Icon'
 import { Art } from './Art'
 
-interface Props { lang: Lang; state: UiState; route: Route }
+interface Props { lang: Lang; state: UiState; route: Route; onAccount: () => void }
 
-export function DesktopSidebar({ lang, state, route }: Props) {
+export function DesktopSidebar({ lang, state, route, onAccount }: Props) {
   const nav = [
     { tab: 'listen', href: '#/listen', ico: 'listen', label: tr(lang, 'listen') },
     { tab: 'search', href: '#/search', ico: 'search', label: tr(lang, 'search') },
@@ -42,6 +42,10 @@ export function DesktopSidebar({ lang, state, route }: Props) {
         {!state.playlists.length && <div className="side-empty">{tr(lang, 'noPlaylistsHint')}</div>}
       </div>
       <a className="side-all" href="#/library">{tr(lang, 'seeAll')}</a>
+      <button className="side-account" type="button" aria-haspopup="dialog" onClick={onAccount}>
+        <span className="acc-avatar" aria-hidden="true">{state.token && state.user ? state.user.slice(0, 1).toUpperCase() : <Icon name="user" size={16} />}</span>
+        <span className="side-account-txt"><b>{state.token ? state.user : tr(lang, 'guest')}</b><span>{tr(lang, 'account')}</span></span>
+      </button>
     </aside>
   )
 }

@@ -20,15 +20,18 @@ interface Props {
   selectable?: boolean
   selectedIds?: Set<string>
   onToggleSelect?: (t: Track) => void
+  /** File jouée au clic (défaut : tracks). Avec offset, tracks est une tranche de queue. */
+  queue?: Track[]
+  offset?: number
 }
 
 const BATCH = 100
 
 // Delegated list: 3 stable handlers, absolute data-index, batches of 100 (design S0/N3).
-export function TrackList({ tracks, lang, likedIds, currentId, memoryKey, batchSize, removable, menu, emptyKey, onRemove, onMenu, selectable, selectedIds, onToggleSelect }: Props) {
+export function TrackList({ tracks, lang, likedIds, currentId, memoryKey, batchSize, removable, menu, emptyKey, onRemove, onMenu, selectable, selectedIds, onToggleSelect, queue, offset = 0 }: Props) {
   const size = batchSize ?? BATCH
-  const listRef = useRef(tracks)
-  listRef.current = tracks
+  const listRef = useRef(queue ?? tracks)
+  listRef.current = queue ?? tracks
   const removeRef = useRef(onRemove)
   removeRef.current = onRemove
   const selectRef = useRef(onToggleSelect)
@@ -94,7 +97,7 @@ export function TrackList({ tracks, lang, likedIds, currentId, memoryKey, batchS
   return (
     <div className={'list' + (batches === 1 ? ' stagger' : '')} onClick={onClick} onKeyDown={onKeyDown}>
       {visible.map((t, i) => (
-        <TrackRow key={t.id + i} track={t} index={i} lang={lang} liked={likedIds.has(t.id)} isCurrent={currentId === t.id} removable={removable} menu={menu} selectable={selectable} selected={!!(selectedIds && selectedIds.has(t.id))} />
+        <TrackRow key={t.id + i} track={t} index={offset + i} lang={lang} liked={likedIds.has(t.id)} isCurrent={currentId === t.id} removable={removable} menu={menu} selectable={selectable} selected={!!(selectedIds && selectedIds.has(t.id))} />
       ))}
       {!tracks.length && (
         emptyKey === 'noFavorites' ? <EmptyState lang={lang} icon="heart" titleKey="noFavorites" hintKey="noFavoritesHint" /> :

@@ -8,6 +8,7 @@ import './app.css'
 import './mus-header.css'
 import './mus-queue.css'
 import './overrides.css'
+import './premium.css'
 
 ;(window as unknown as { __sonoraEngine?: typeof engine }).__sonoraEngine = engine
 registerSw(() => engine.setSwUpdate(true))
