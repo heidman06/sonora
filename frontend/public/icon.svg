@@ -1,22 +1,29 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
   <defs>
-    <linearGradient id="g" x1="0.05" y1="0" x2="0.95" y2="1">
-      <stop offset="0" stop-color="#ff5b4d"/>
-      <stop offset="0.38" stop-color="#ff2f6d"/>
-      <stop offset="0.72" stop-color="#c44bff"/>
-      <stop offset="1" stop-color="#8b5cf6"/>
-    </linearGradient>
-    <radialGradient id="warm" cx="0.22" cy="0.12" r="0.9">
-      <stop offset="0" stop-color="#ffb199" stop-opacity="0.55"/>
-      <stop offset="0.5" stop-color="#ff5b4d" stop-opacity="0.18"/>
-      <stop offset="1" stop-color="#000000" stop-opacity="0"/>
+    <radialGradient id="halo-r" gradientUnits="userSpaceOnUse" cx="70" cy="40" r="330">
+      <stop offset="0" stop-color="#fa2d55" stop-opacity=".42"/>
+      <stop offset=".5" stop-color="#fa2d55" stop-opacity=".1"/>
+      <stop offset="1" stop-color="#fa2d55" stop-opacity="0"/>
     </radialGradient>
+    <radialGradient id="halo-v" gradientUnits="userSpaceOnUse" cx="470" cy="500" r="340">
+      <stop offset="0" stop-color="#7c5cff" stop-opacity=".5"/>
+      <stop offset=".5" stop-color="#7c5cff" stop-opacity=".12"/>
+      <stop offset="1" stop-color="#7c5cff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="onde" gradientUnits="userSpaceOnUse" x1="340" y1="100" x2="170" y2="420">
+      <stop offset="0" stop-color="#ff8a5c"/>
+      <stop offset=".45" stop-color="#ff2d5e"/>
+      <stop offset="1" stop-color="#9d5bff"/>
+    </linearGradient>
+    <filter id="lueur" filterUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+      <feGaussianBlur stdDeviation="27"/>
+    </filter>
+    <path id="s" d="M331.2 150.4A84.8 72 0 1 0 256 256A84.8 72 0 1 1 180.8 361.6"/>
   </defs>
-  <rect width="512" height="512" rx="118" fill="url(#g)"/>
-  <rect width="512" height="512" rx="118" fill="url(#warm)"/>
-  <g fill="#ffffff">
-    <rect x="196" y="242" width="26" height="70" rx="13"/>
-    <rect x="243" y="196" width="26" height="150" rx="13"/>
-    <rect x="290" y="228" width="26" height="92" rx="13"/>
-  </g>
+  <rect width="512" height="512" fill="#0f0f12"/>
+  <rect width="512" height="512" fill="url(#halo-r)"/>
+  <rect width="512" height="512" fill="url(#halo-v)"/>
+  <use href="#s" fill="none" stroke="url(#onde)" stroke-width="58" stroke-linecap="round" filter="url(#lueur)" opacity=".8"/>
+  <use href="#s" fill="none" stroke="url(#onde)" stroke-width="58" stroke-linecap="round"/>
+  <path d="M298.4 121.6A84.8 72 0 0 0 182.6 148" transform="translate(-2 -13)" fill="none" stroke="#fff" stroke-opacity=".3" stroke-width="8" stroke-linecap="round"/>
 </svg>

@@ -550,6 +550,4 @@ button.lib-sort { height: 42px; padding: 0 12px; border: 0; border-radius: 14px;
   /* La liste défile SOUS l'en-tête dans son propre conteneur : rien ne passe derrière lui,
      le flou sur fond opaque était invisible mais recalculé. */
   .app .top.scrolled { -webkit-backdrop-filter: none; backdrop-filter: none; }
-  /* Le point du logo tourne comme un disque pendant la lecture, et se fige à l'arrêt. */
-  html:not([data-playing="1"]) .desktop-sidebar .brand-dot { animation-play-state: paused; }
 }

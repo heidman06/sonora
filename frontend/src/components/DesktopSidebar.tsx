@@ -4,6 +4,7 @@ import type { Lang } from '../lib/types'
 import { tr } from '../lib/i18n'
 import { Icon } from './Icon'
 import { Art } from './Art'
+import { BrandMark } from './BrandMark'
 
 interface Props { lang: Lang; state: UiState; route: Route; onAccount: () => void }
 
@@ -16,7 +17,7 @@ export function DesktopSidebar({ lang, state, route, onAccount }: Props) {
   return (
     <aside className="desktop-sidebar">
       <a className="side-brand" href="#/listen">
-        <span className="brand-dot" />
+        <BrandMark />
         <span className="side-brand-name">Sonora</span>
       </a>
       <nav className="side-nav">

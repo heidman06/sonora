@@ -6,6 +6,7 @@ import { installSleep, type SleepMode } from './sleep'
 import { installCrossfade, type CrossfadeHandle } from './crossfade'
 import { attachEpisodeProgress } from './episodeProgress'
 import { hlsPlan } from './hlsPlan'
+import { documentTitleFor, mediaArtwork, wantsSeekButtons } from './mediaMeta'
 import type { Account, AuthResponse, DownloadRecord, Lang, PlaylistSummary, Track } from '../lib/types'
 
 export const IS_IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
@@ -96,6 +97,14 @@ function preloadable(t: Track | undefined): t is Track {
 
 function saveDataOn(): boolean {
   try { return !!(navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData } catch { return false }
+}
+
+/** Onglet du navigateur (et repli iOS sans métadonnées) : « Titre · Artiste » pendant l'écoute. */
+function syncDocumentTitle(t: Track | null): void {
+  try {
+    const next = documentTitleFor(t)
+    if (document.title !== next) document.title = next
+  } catch { /* noop */ }
 }
 
 function fmt(sec: number): string {
@@ -253,7 +262,11 @@ export class PlayerEngine {
     // Écrit seulement si la valeur change : patch() tourne 4×/s pendant la lecture et
     // une écriture sur <html> peut invalider le style de tout le document.
     try { const v = (patch.playing ?? this.state.playing) ? '1' : '0'; const d = document.documentElement.dataset; if (d.playing !== v) d.playing = v } catch (e) { /* noop */ }
+    const prevCurrent = this.state.current
     this.state = { ...this.state, ...patch }
+    // Tout changement de titre (y compris suivant/précédent dans la file HLS iOS) met à jour
+    // l'écran verrouillé ; updateMediaSession() ignore les appels sans changement réel.
+    if ('current' in patch && patch.current !== prevCurrent) this.updateMediaSession()
     for (const listener of this.listeners) listener()
   }
 
@@ -271,6 +284,10 @@ export class PlayerEngine {
   // ---------- auth / accounts ----------
   private booted = false
   private bootGestureArmed = false
+  /** Dernières métadonnées Media Session posées (évite de recréer la pochette 4×/s). */
+  private msKey = ''
+  /** Titre pour lequel les métadonnées ont déjà été reposées au premier 'playing'. */
+  private msPlayingKey = ''
   async boot(): Promise<void> {
     if (this.booted) return
     this.booted = true
@@ -540,6 +557,7 @@ export class PlayerEngine {
     this.bootGestureArmed = true
     if (!track || !track.id) { this.toast(tr(this.state.lang, 'toastTrackNotFound')); return }
     this.cancelFade()
+    this.msPlayingKey = '' // nouvelle source : métadonnées reposées à son premier 'playing'
     this.sleepHalted = false // intention de lecture utilisateur : le crossfade redevient opérant
     const nextQueue = queue ? queue.slice() : (this.state.queue.some((t) => t.id === track.id) ? this.state.queue : (this.state.queue.length && this.state.queue[0].kind !== track.kind ? [track] : [track, ...this.state.queue]))
     const qi = queue ? index : Math.max(0, nextQueue.findIndex((t) => t.id === track.id))
@@ -1016,7 +1034,13 @@ export class PlayerEngine {
     document.addEventListener('keydown', arm, { once: true })
     this.media.addEventListener('play', () => { if (this.media.getAttribute('src') === SILENT_WAV) return; if (!this.bootGestureArmed) { this.media.pause(); this.patch({ playing: false }); return } this.patch({ playing: true }); this.prefetchNext(); if ('mediaSession' in navigator) { try { navigator.mediaSession.playbackState = 'playing' } catch { /* noop */ } } this.updatePositionState() })
     this.media.addEventListener('pause', () => { this.patch({ playing: false }); if ('mediaSession' in navigator) { try { navigator.mediaSession.playbackState = 'paused' } catch { /* noop */ } } this.updatePositionState() })
-    this.media.addEventListener('playing', () => { this.patch({ playing: true, loadingTrack: '' }); this.clearStall() })
+    this.media.addEventListener('playing', () => {
+      this.patch({ playing: true, loadingTrack: '' }); this.clearStall()
+      if (this.media.getAttribute('src') === SILENT_WAV) return
+      // WebKit peut perdre les métadonnées posées avant le chargement : on les repose une fois par titre.
+      const id = this.state.current?.id || ''
+      if (id && id !== this.msPlayingKey) { this.msPlayingKey = id; this.updateMediaSession(true) }
+    })
     this.media.addEventListener('waiting', () => this.armStall())
     this.media.addEventListener('stalled', () => this.armStall())
     this.media.addEventListener('ended', () => {
@@ -1147,22 +1171,40 @@ export class PlayerEngine {
     } catch { /* Safari can reject transient states */ }
   }
 
-  private updateMediaSession(): void {
-    if (!('mediaSession' in navigator) || !this.state.current) return
+  /**
+   * Écran verrouillé / centre de contrôle. `force` réapplique les métadonnées même sans
+   * changement de titre : WebKit (iOS) peut les oublier au chargement d'une nouvelle source,
+   * on les repose donc au premier 'playing' de chaque titre.
+   */
+  private updateMediaSession(force = false): void {
+    const t = this.state.current
+    const key = t ? [t.id, t.title, t.artist || '', t.kind || '', t.thumb || ''].join('\u0001') : ''
+    if (!force && key === this.msKey) return
+    this.msKey = key
+    syncDocumentTitle(t)
+    if (!('mediaSession' in navigator)) return
+    const ms = navigator.mediaSession
+    if (!t) { try { ms.metadata = null } catch { /* noop */ } return }
+    const episode = t.kind === 'episode'
     try {
-      navigator.mediaSession.metadata = new MediaMetadata({
-        title: this.state.current.title,
-        artist: this.state.current.artist || 'Sonora',
-        album: 'Sonora',
-        artwork: this.state.current.thumb ? [{ src: this.state.current.thumb, sizes: '480x360', type: 'image/jpeg' }] : [],
+      ms.metadata = new MediaMetadata({
+        title: t.title || 'Sonora',
+        artist: t.artist || (episode ? t.showTitle || '' : ''),
+        album: episode ? t.showTitle || '' : '',
+        artwork: mediaArtwork(t, document.baseURI),
       })
-      navigator.mediaSession.setActionHandler('play', () => this.togglePlay())
-      navigator.mediaSession.setActionHandler('pause', () => this.togglePlay())
-      navigator.mediaSession.setActionHandler('nexttrack', () => this.playNext(false))
-      navigator.mediaSession.setActionHandler('previoustrack', () => this.playPrev())
-      navigator.mediaSession.setActionHandler('seekbackward', () => this.seekBy(-10))
-      navigator.mediaSession.setActionHandler('seekforward', () => this.seekBy(10))
     } catch { /* noop */ }
+    const set = (action: MediaSessionAction, handler: MediaSessionActionHandler | null): void => {
+      try { ms.setActionHandler(action, handler) } catch { /* action non prise en charge */ }
+    }
+    set('play', () => { if (this.media.paused) this.togglePlay() })
+    set('pause', () => { if (!this.media.paused) this.togglePlay() })
+    set('nexttrack', () => this.playNext(false))
+    set('previoustrack', () => this.playPrev())
+    set('seekto', (d) => { if (typeof d.seekTime === 'number' && Number.isFinite(d.seekTime)) this.seekTo(d.seekTime) })
+    const seek = wantsSeekButtons(t)
+    set('seekbackward', seek ? (d) => this.seekBy(-(d.seekOffset || 15)) : null)
+    set('seekforward', seek ? (d) => this.seekBy(d.seekOffset || 30) : null)
   }
 
   setLang(lang: Lang): void {

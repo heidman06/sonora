@@ -12,6 +12,7 @@ import { PlayerSheet } from './components/PlayerSheet'
 import { QueueSheet } from './components/QueueSheet'
 import { AddSheet } from './components/AddSheet'
 import { DesktopSidebar } from './components/DesktopSidebar'
+import { BrandMark } from './components/BrandMark'
 import { DesktopPlayer } from './components/DesktopPlayer'
 import { NowPlayingPanel } from './components/NowPlayingPanel'
 import { HomeView } from './views/HomeView'
@@ -162,7 +163,7 @@ export default function App() {
       <header className="top" id="top">
         <div className="top-row">
           <a className="brand" href="#/listen" aria-label="Sonora">
-            <span className="brand-dot" />
+            <BrandMark />
             <span className="brand-name">Sonora</span>
           </a>
           <button className="top-search" type="button" onClick={openSearch}>

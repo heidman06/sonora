@@ -1,5 +1,21 @@
 # Changelog
 
+## v2.26.0 - 2026-12-08
+- **Bureau en « Graphite + verre »** (≥ 1000 px, thème sombre ; le mobile et le thème clair ne changent pas) :
+  - structure en graphite mat : barre latérale pleine hauteur #111, zone centrale #161616, cartes #1a1a1a, commandes « en relief » ;
+  - contraste net : textes blanc / #bdbdbd / #8f8f8f au lieu de blancs translucides sur verre ;
+  - la lecture reste en verre : lecteur flottant teinté par la pochette, panneau « en cours », fenêtres ;
+  - halo de la pochette en haut à droite ; compteurs et durées à chiffres tabulaires ; puce de filtre active en blanc.
+- **Nouveau logo** : un « S » en onde sonore, dégradé corail → rose → violet, dans l'app (bureau et mobile) et dans les icônes :
+  - iPhone : icône pleine sans coins blancs ;
+  - Android : icône maskable ;
+  - favicon.
+- **Écran verrouillé (iPhone)** :
+  - le titre, l'artiste et la pochette suivent la lecture : en HLS, « suivant/précédent » ne mettait pas à jour les métadonnées, et au redémarrage de l'app aucune n'était posée ;
+  - les métadonnées sont reposées au premier « playing » de chaque titre ;
+  - boutons précédent/suivant pour la musique au lieu de « ±10 s », gardés pour les podcasts ; déplacement dans le titre depuis l'écran verrouillé.
+  - L'onglet du navigateur affiche « Titre · Artiste ».
+
 ## v2.25.0 - 2026-12-08
 - **Enchaînements sans attente** : le titre suivant est préchargé en mémoire pendant la lecture (4 s après le début, un seul à la fois, 40 Mo max, ignoré en économie de données, en HLS et pour les épisodes). Mesuré sur le bundle de production, avec une latence émulée de 100 ms : fin de titre → suivant, de 163–171 ms à ~20–30 ms de blanc ; clic « suivant », de 176–190 ms à ~30–45 ms. Un titre pas encore en cache serveur (~4,6 s de résolution) est résolu pendant la lecture du précédent. Le fondu enchaîné réutilise aussi ce préchargement.
 - **Fondu enchaîné réparé** (il n'avait en fait jamais fonctionné) : le lecteur secondaire émettait « waiting » dès son lancement, ce qui annulait le fondu aussitôt. Il attend désormais d'être prêt. Si le titre se termine avant la fin de la rampe, le relais est immédiat. Ce relais se fait sans trou : le principal redémarre en silence et se recale sur le secondaire. Toute action pendant le fondu (pause, recherche, saut, file modifiée) l'annule proprement. En cas d'échec, la lecture enchaîne normalement au lieu de s'arrêter. Plus de fondu vers un épisode de podcast.
