@@ -1,5 +1,14 @@
 # Changelog
 
+## v2.26.3 - 2026-12-08
+- **Plus de lecture qui démarre toute seule à la réouverture de l'app** (intimité) :
+  - après une pause, un incident (flux expiré, réseau, serveur redémarré) ne relance plus le titre avec « Reconnexion… » : il reste affiché en pause, et la lecture suivante repart de la même position, sans nouvelle entrée d'historique ;
+  - réouverture à froid : l'erreur du son muet de déverrouillage (1er toucher) ne relance plus le dernier titre ;
+  - retour dans l'app après plus d'une minute sans progression de la lecture (lecture figée par iOS) : mise en pause au lieu d'une relance ;
+  - une pause demandée (bouton, écran verrouillé) l'emporte toujours ;
+  - pendant une vraie écoute, la reconnexion automatique fonctionne comme avant.
+- **File iOS (iPhone) :** ajouter, retirer, déplacer ou mélanger des titres ne relance plus la lecture quand elle est en pause, et ne fait plus repartir le titre en cours du début.
+
 ## v2.26.2 - 2026-12-08
 - **Vignettes légères :** les petites pochettes (≤ 60 px) chargent la taille mq (≈ 6 Ko) au lieu de maxres (≈ 56 Ko, souvent absente côté YouTube) :
   - concernées : lignes de titres, mini-lecteur, file d'attente, lignes de bibliothèque, recommandations, lecteur et barre latérale du bureau ;

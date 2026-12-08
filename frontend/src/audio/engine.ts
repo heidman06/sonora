@@ -7,6 +7,7 @@ import { installCrossfade, type CrossfadeHandle } from './crossfade'
 import { attachEpisodeProgress } from './episodeProgress'
 import { hlsPlan } from './hlsPlan'
 import { fetchSegmentState, watchHlsSegment } from './hlsSkip'
+import { frozenWhileAway, mayAutoResume } from './resumePolicy'
 import { documentTitleFor, mediaArtwork, wantsSeekButtons } from './mediaMeta'
 import { isArtMissing } from '../lib/img'
 import type { Account, AuthResponse, DownloadRecord, Lang, PlaylistSummary, Track } from '../lib/types'
@@ -124,6 +125,15 @@ export class PlayerEngine {
   private blobUrl = ''
   private hls: HlsState = { active: false, queue: [], durs: [], offsets: [], cooldownUntil: 0 }
   private intentPlay = false
+  /** Reprise automatique (voir resumePolicy) : dernière demande de lecture, dernière progression réelle. */
+  private lastPlayRequestAt = 0
+  private lastProgressAt = 0
+  private progressPos = -1
+  private resumeBlocked = false
+  private hiddenAt = 0
+  private hiddenPos = 0
+  /** Titre mis en pause après un incident : la prochaine lecture repart de cette position. */
+  private parked: { id: string; at: number } | null = null
   private stallTimer: number | null = null
   private toastTimer: number | null = null
   private watchdogTries = 0
@@ -570,7 +580,7 @@ export class PlayerEngine {
     this.dropPreload()
   }
 
-  async playTrack(track: Track, queue?: Track[], index = 0): Promise<void> {
+  async playTrack(track: Track, queue?: Track[], index = 0, opts?: { startAt?: number; resume?: boolean }): Promise<void> {
     this.bootGestureArmed = true
     if (!track || !track.id) { this.toast(tr(this.state.lang, 'toastTrackNotFound')); return }
     this.cancelFade()
@@ -579,20 +589,60 @@ export class PlayerEngine {
     const nextQueue = queue ? queue.slice() : (this.state.queue.some((t) => t.id === track.id) ? this.state.queue : (this.state.queue.length && this.state.queue[0].kind !== track.kind ? [track] : [track, ...this.state.queue]))
     const qi = queue ? index : Math.max(0, nextQueue.findIndex((t) => t.id === track.id))
     this.intentPlay = true
+    this.notePlayRequest()
     this.hls.active = false
     this.media.pause()
     this.watchdogTries = 0
     this.skipCount = 0
-    this.patch({ queue: nextQueue, current: track, playing: false, currentTime: 0, duration: track.duration || 0, loadingTrack: track.id, hls: false })
+    const startAt = Math.max(0, opts?.startAt || 0)
+    this.patch({ queue: nextQueue, current: track, playing: false, currentTime: startAt, duration: track.duration || 0, loadingTrack: track.id, hls: false })
     this.persistQueue()
     this.updateMediaSession()
-    this.api.pushHistory(track)
+    if (!opts?.resume) this.api.pushHistory(track) // reprise après incident : pas une nouvelle écoute
 
     if (this.supportsHls() && nextQueue.length > 1) {
-      const started = await this.startHls(qi)
+      const started = await this.startHls(qi, { startAt })
       if (started) return
     }
-    await this.startDirect(track)
+    await this.startDirect(track, startAt)
+  }
+
+  private notePlayRequest(): void {
+    this.lastPlayRequestAt = Date.now()
+    this.resumeBlocked = false
+    this.parked = null
+  }
+
+  private mayResume(): boolean {
+    return mayAutoResume({ now: Date.now(), lastPlayRequestAt: this.lastPlayRequestAt, playing: this.state.playing, intent: this.intentPlay, lastProgressAt: this.lastProgressAt, blocked: this.resumeBlocked })
+  }
+
+  // Incident sans écoute en cours (réouverture de l'app, flux expiré, serveur redémarré) :
+  // le titre reste affiché, en pause, sans « Reconnexion » ni son. La lecture suivante
+  // repart de la même position.
+  private park(): void {
+    const current = this.state.current
+    this.clearStall()
+    this.cancelFade()
+    this.intentPlay = false
+    if (current) this.parked = { id: current.id, at: this.state.currentTime || 0 }
+    this.hls.active = false
+    try { this.media.pause() } catch { /* noop */ }
+    this.media.removeAttribute('src')
+    this.patch({ playing: false, loadingTrack: '', hls: false })
+  }
+
+  private seekOnLoad(startAt: number): void {
+    if (!(startAt > 1)) return
+    const go = (): void => { try { this.media.currentTime = startAt } catch { /* noop */ } }
+    if (this.media.readyState >= 1) go()
+    else this.media.addEventListener('loadedmetadata', go, { once: true })
+  }
+
+  // Modification de la file pendant la file iOS : la playlist HLS est reconstruite en gardant
+  // la position du titre et l'état lecture/pause (avant : reprise depuis 0, même en pause).
+  private rebuildHls(index: number): void {
+    void this.startHls(index, { startAt: this.state.currentTime || 0, autoplay: this.state.playing })
   }
 
   private epCleanup: (() => void) | null = null
@@ -615,7 +665,7 @@ export class PlayerEngine {
     this.media.defaultPlaybackRate = r
   }
 
-  private async startDirect(track: Track): Promise<void> {
+  private async startDirect(track: Track, startAt = 0): Promise<void> {
     try {
       // Titre déjà préchargé en mémoire : départ immédiat, aucun aller-retour réseau ni IDB.
       const pre = this.takePreload(track.id)
@@ -623,6 +673,7 @@ export class PlayerEngine {
         this.revokeBlob()
         this.blobUrl = pre
         this.media.src = pre
+        this.seekOnLoad(startAt)
         this.applyRateForKind()
         this.setupEpisode(track)
         await this.playMedia()
@@ -636,6 +687,7 @@ export class PlayerEngine {
         this.revokeBlob()
         this.blobUrl = URL.createObjectURL(rec.blob)
         this.media.src = this.blobUrl
+        this.seekOnLoad(startAt)
         this.patch({ duration: rec.duration || track.duration || 0 })
         await this.playMedia()
         return
@@ -643,6 +695,7 @@ export class PlayerEngine {
       this.revokeBlob()
       this.media.src = this.srcOf(track)
       this.media.load()
+      this.seekOnLoad(startAt)
       this.applyRateForKind()
       this.setupEpisode(track)
       this.patch({ loadingTrack: '' })
@@ -668,7 +721,7 @@ export class PlayerEngine {
     }
   }
 
-  private async startHls(index: number): Promise<boolean> {
+  private async startHls(index: number, opts: { startAt?: number; autoplay?: boolean } = {}): Promise<boolean> {
     if (!this.state.queue.length) return false
     if (this.state.queue.some((t) => t.kind === 'episode')) return false
     if (Date.now() < this.hls.cooldownUntil) return false
@@ -691,7 +744,8 @@ export class PlayerEngine {
       const url = location.origin + '/musique/hls/index.m3u8?ids=' + queue.map((t) => t.id).join(',') + '&durs=' + durs.join(',')
       this.media.src = url
       this.media.load()
-      const target = offsets[Math.max(0, index)] || 0
+      const startAt = Math.max(0, Math.min(opts.startAt || 0, (durs[Math.max(0, index)] || 0) - 2))
+      const target = (offsets[Math.max(0, index)] || 0) + startAt
       this.media.addEventListener('loadedmetadata', () => {
         try { if (Math.abs(this.media.currentTime - target) > 1) this.media.currentTime = target } catch { /* noop */ }
       }, { once: true })
@@ -705,11 +759,12 @@ export class PlayerEngine {
           this.hls.offsets = offsets2
         }
       }).catch(() => {})
-      this.patch({ current: queue[index] || queue[0], queue, duration: durs[index] || 0, currentTime: 0, hls: true, loadingTrack: '' })
+      this.patch({ current: queue[index] || queue[0], queue, duration: durs[index] || 0, currentTime: startAt, hls: true, loadingTrack: '' })
       // Le titre cliqué garde souvent le même id que `current` : vérification explicite.
       this.checkHlsSegment(queue[index] || queue[0])
       this.updatePositionState()
       this.prefetchNext()
+      if (opts.autoplay === false) { this.patch({ playing: false }); return true }
       await this.playMedia()
       return true
     } catch {
@@ -780,18 +835,19 @@ export class PlayerEngine {
 
   togglePlay(): void {
     this.bootGestureArmed = true
-    this.intentPlay = true
     const src = this.media.getAttribute('src') || ''
     if (!src || src === SILENT_WAV) {
       if (this.state.queue.length) {
         const first = this.state.current || this.state.queue[0]
         const qi = Math.max(0, this.state.queue.findIndex((t) => t.id === first.id))
-        void this.playTrack(first, this.state.queue, qi)
+        // Titre mis en pause après un incident : on reprend là où il en était.
+        const parked = this.parked && this.parked.id === first.id ? this.parked : null
+        void this.playTrack(first, this.state.queue, qi, parked ? { startAt: parked.at, resume: true } : undefined)
       }
       return
     }
-    if (this.media.paused) { this.sleepHalted = false; void this.playMedia() }
-    else { this.cancelFade(); this.media.pause(); this.patch({ playing: false }) }
+    if (this.media.paused) { this.intentPlay = true; this.notePlayRequest(); this.sleepHalted = false; void this.playMedia() }
+    else { this.intentPlay = false; this.cancelFade(); this.media.pause(); this.patch({ playing: false }) }
   }
 
   seekRatio(ratio: number): void {
@@ -839,10 +895,11 @@ export class PlayerEngine {
     this.patch({ queue, current })
     this.persistQueue()
     if (wasCurrent) {
-      if (current) void this.playTrack(current, queue, qi)
+      if (current && this.state.playing) void this.playTrack(current, queue, qi)
+      else if (current) { this.park(); this.parked = null; this.patch({ currentTime: 0 }) } // en pause : le suivant s'affiche, sans démarrer
       else { this.media.pause(); this.patch({ playing: false }) }
     } else if (this.hls.active && current) {
-      void this.startHls(qi)
+      this.rebuildHls(qi)
     }
   }
 
@@ -856,7 +913,7 @@ export class PlayerEngine {
     const qi = current ? queue.findIndex((t) => t.id === current.id) : -1
     this.patch({ queue })
     this.persistQueue()
-    if (this.hls.active && qi >= 0) void this.startHls(qi)
+    if (this.hls.active && qi >= 0) this.rebuildHls(qi)
   }
 
   toggleShuffle(): void {
@@ -869,7 +926,7 @@ export class PlayerEngine {
     const qi = current ? queue.findIndex((t) => t.id === current.id) : -1
     this.patch({ shuffle, queue })
     this.persistQueue()
-    if (this.hls.active && qi >= 0) void this.startHls(qi)
+    if (this.hls.active && qi >= 0) this.rebuildHls(qi)
   }
 
   clearQueue(): void {
@@ -878,7 +935,7 @@ export class PlayerEngine {
     const queue = cur ? [cur] : []
     this.patch({ queue })
     this.persistQueue()
-    if (this.hls.active && cur) void this.startHls(0)
+    if (this.hls.active && cur) this.rebuildHls(0)
   }
 
   async saveQueueAsPlaylist(name: string): Promise<void> {
@@ -940,7 +997,7 @@ export class PlayerEngine {
     queue.splice(idx + 1, 0, track)
     this.patch({ queue })
     this.persistQueue()
-    if (this.hls.active) void this.startHls(Math.max(0, idx))
+    if (this.hls.active) this.rebuildHls(Math.max(0, idx))
     this.toast(tr(this.state.lang, 'toastAdded'))
   }
 
@@ -948,7 +1005,7 @@ export class PlayerEngine {
     const queue = [...this.state.queue, track]
     this.patch({ queue })
     this.persistQueue()
-    if (this.hls.active) void this.startHls(this.currentIndex())
+    if (this.hls.active) this.rebuildHls(this.currentIndex())
     this.toast(tr(this.state.lang, 'toastAdded'))
   }
 
@@ -1022,6 +1079,9 @@ export class PlayerEngine {
   // ---------- media ----------
   private bindMedia(): void {
     this.media.addEventListener('timeupdate', () => {
+      if (!this.media.getAttribute('src')) return // source retirée (pause après incident) : position figée
+      const pos = this.media.currentTime || 0
+      if (Math.abs(pos - this.progressPos) > 0.05) { this.progressPos = pos; this.lastProgressAt = Date.now() }
       if (this.hls.active) {
         const t = this.media.currentTime || 0
         let idx = 0
@@ -1047,6 +1107,18 @@ export class PlayerEngine {
       const duration = Number.isFinite(this.media.duration) ? this.media.duration : (this.state.current?.duration || 0)
       this.patch({ currentTime: this.media.currentTime, duration })
       this.updatePositionState()
+    })
+    // Retour dans l'app : si la lecture n'a pas avancé pendant une longue absence (iOS l'a
+    // figée ou coupée), on ne la relance pas toute seule ; elle reste en pause.
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') { this.hiddenAt = Date.now(); this.hiddenPos = this.media.currentTime || 0; return }
+      if (!this.hiddenAt) return
+      const progressed = this.lastProgressAt > this.hiddenAt || Math.abs((this.media.currentTime || 0) - this.hiddenPos) > 1
+      const awayMs = Date.now() - this.hiddenAt
+      this.hiddenAt = 0
+      if (!frozenWhileAway({ awayMs, progressed })) return
+      this.resumeBlocked = true
+      if (this.state.playing || this.stallTimer) this.park()
     })
     const arm = () => { this.bootGestureArmed = true }
     document.addEventListener('pointerdown', arm, { once: true })
@@ -1083,6 +1155,11 @@ export class PlayerEngine {
   }
 
   private onMediaError(): void {
+    const src = this.media.getAttribute('src') || ''
+    // Son muet de déverrouillage (1er toucher après réouverture) ou source déjà retirée :
+    // rien à « reconnecter ». Avant, cette erreur relançait le dernier titre.
+    if (!src || src === SILENT_WAV) return
+    if (!this.mayResume()) { this.park(); return }
     if (this.hls.active) {
       this.hls.active = false
       this.hls.cooldownUntil = Date.now() + 12000
@@ -1115,6 +1192,7 @@ export class PlayerEngine {
       this.stallTimer = null
       if (this.media.paused || !this.intentPlay) return
       if (Math.abs(this.media.currentTime - pos) > 0.3) { this.armStall(); return }
+      if (!this.mayResume()) { this.park(); return }
       if (this.hls.active) { this.media.currentTime = this.media.currentTime + 0.01; return }
       const current = this.state.current
       if (!current) return
