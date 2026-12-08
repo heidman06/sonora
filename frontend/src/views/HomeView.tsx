@@ -260,7 +260,7 @@ export function HomeView({ lang, state, onPlay, onMenu }: Props) {
               {recos.map((track, i) => (
                 <div className={'reco' + (state.current?.id === track.id ? ' is-current' : '')} key={track.id}>
                   <button className="reco-main" type="button" onClick={() => onPlay(track, recos, i)}>
-                    <Art id={track.id} className="reco-art" />
+                    <Art id={track.id} size="mq" className="reco-art" />
                     <span className="reco-txt"><b>{track.title}</b><span>{track.artist || ''}</span></span>
                   </button>
                   {onMenu

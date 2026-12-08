@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.26.2 - 2026-12-08
+- **Vignettes légères :** les petites pochettes (≤ 60 px) chargent la taille mq (≈ 6 Ko) au lieu de maxres (≈ 56 Ko, souvent absente côté YouTube) :
+  - concernées : lignes de titres, mini-lecteur, file d'attente, lignes de bibliothèque, recommandations, lecteur et barre latérale du bureau ;
+  - les grandes pochettes restent en HD : cartes, tuiles de playlist, meilleur résultat, lecteur plein écran ;
+  - « Titres que tu aimes » sur iPhone (écran ×3) : 2,4 Mo → 277 Ko d'images, rendu identique.
+
 ## v2.26.1 - 2026-12-08
 - **iPhone : plus de titre muet qui défile.** En file iOS (HLS), quand l'iPhone redemandait un titre encore en préparation, le serveur répondait par du silence de toute la durée du titre :
   - la 2e requête attend désormais le vrai fichier ;

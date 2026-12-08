@@ -8,7 +8,8 @@ function firstSrc(id: string | undefined, fallback: string | undefined, size: Ar
   return fallback || ''
 }
 
-// maxres d'abord (mq pour les petites vignettes), repli mq, puis tuile « pochette absente »
+// maxres pour les grandes pochettes ; mq (5,7 Ko au lieu de 56 Ko) pour les vignettes ≤ 60 px :
+// 60 px sur un écran ×3 = 180 px, la hauteur de mq. Repli mq, puis tuile « pochette absente »
 // quand YouTube n'a plus aucune image (vidéo supprimée ou privée) : jamais d'icône d'image cassée.
 export function Art({ id, className, fallback, size = 'maxres', eager }: Props) {
   const [src, setSrc] = useState(() => firstSrc(id, fallback, size))

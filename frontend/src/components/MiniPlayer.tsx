@@ -20,7 +20,7 @@ export function MiniPlayer({ state, lang, onOpen, onToggle, onNext }: Props) {
   const progress = duration ? Math.min(100, (currentTime / duration) * 100) : 0
   return (
     <div className="mini" id="mini" onClick={onOpen}>
-      <Art id={state.current.id} className="mini-art" />
+      <Art id={state.current.id} size="mq" className="mini-art" />
       <div className="mini-txt">
         <div className="mini-title">{state.current.title}</div>
         <div className="mini-sub">{state.current.artist || ''}</div>

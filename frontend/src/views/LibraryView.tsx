@@ -206,7 +206,7 @@ export function LibraryView({ lang, state, filter, onPlay, onDeletePlaylist, onM
               {playlistsAffichees.map((p) => (
                 <div className="pl-row" key={p.id}>
                   <button className="pl-row-open" type="button" onClick={() => navigate('#/playlist/' + p.id)}>
-                    <Art id={p.cover?.[0]} className="pl-row-art" />
+                    <Art id={p.cover?.[0]} size="mq" className="pl-row-art" />
                     <span className="pl-row-txt"><b>{p.name}</b><span>{tr(lang, 'playlistsChip')} · {p.count} {tr(lang, 'tracks')}</span></span>
                   </button>
                   <button className="tmenu" type="button" aria-label={tr(lang, 'menu') + ' · ' + p.name} onClick={() => setMenuFor(p)}><Icon name="dots" size={16} /></button>

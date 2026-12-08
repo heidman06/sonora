@@ -83,7 +83,7 @@ export function DesktopPlayer({ state, lang, onOpen, onLyrics, onToggle, onNext,
     <footer className="desktop-player">
       <div className="dp-left">
         <button className="dp-track" onClick={onOpen}>
-          <Art id={episode ? '' : track.id} fallback={episode ? track.thumb : undefined} className="dp-art" />
+          <Art id={episode ? '' : track.id} fallback={episode ? track.thumb : undefined} size="mq" className="dp-art" />
           <span className="dp-meta">
             <span className="dp-title">{track.title || '—'}</span>
             <span className="dp-artist">{track.artist || tr(lang, 'nowPlaying')}</span>

@@ -36,7 +36,7 @@ export function DesktopSidebar({ lang, state, route, onAccount }: Props) {
       <div className="side-playlists">
         {state.playlists.slice(0, 8).map((playlist) => (
           <a className="side-playlist" key={playlist.id} href={'#/playlist/' + playlist.id}>
-            <Art id={playlist.cover?.[0]} />
+            <Art id={playlist.cover?.[0]} size="mq" />
             <span>{playlist.name}</span>
           </a>
         ))}

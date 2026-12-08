@@ -37,7 +37,7 @@ export function QueueSheet({ lang, state, onClose, onPlay, fmt }: Props) {
           <div className={'q-row' + (state.current?.id === track.id ? ' playing' : '')} key={track.id + index} role="button" tabIndex={0}
             onClick={() => onPlay(track, state.queue, index)}
             onKeyDown={(e) => { if (e.key === 'Enter') onPlay(track, state.queue, index) }}>
-            <Art id={track.id} className="track-art" />
+            <Art id={track.id} size="mq" className="track-art" />
             <div className="track-txt">
               <div className="track-title">{track.title}</div>
               <div className="track-sub">{track.artist || ''}</div>

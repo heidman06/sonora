@@ -22,7 +22,7 @@ export const TrackRow = memo(function TrackRow({ track, index, lang, liked, isCu
   return (
     <div className={'track' + (isCurrent ? ' is-current playing' : '') + (selected ? ' sel' : '')} role="button" tabIndex={0} data-action={selectable ? 'select' : 'play'} data-id={track.id} data-index={index}>
       {selectable && <span className={'tcheck' + (selected ? ' on' : '')} aria-hidden="true"><Icon name={selected ? 'check' : 'plus'} size={13} /></span>}
-      <Art id={track.kind === 'episode' ? '' : track.id} fallback={track.kind === 'episode' ? track.thumb : undefined} className="track-art" />
+      <Art id={track.kind === 'episode' ? '' : track.id} fallback={track.kind === 'episode' ? track.thumb : undefined} size="mq" className="track-art" />
       {!selectable && <button className="tplay" type="button" data-action={isCurrent ? 'toggle' : 'play'} data-id={track.id} data-index={index} aria-label={tr(lang, isCurrent ? 'pause' : 'play')}>
         <Icon name={isCurrent ? 'pause' : 'play'} size={14} />
       </button>}
