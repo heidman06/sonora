@@ -5,7 +5,9 @@ import { DatabaseSync } from 'node:sqlite';
 import { apercuImport } from './imports.mjs';
 import { prefetcher } from './resolve-url.mjs';
 import { composerMoods, catalogueStatique, MOODS_VERSION } from './musique-moods.mjs';
-import { composerMixes, MIXES_VERSION, melangerSeede } from './musique-mixes.mjs';
+import { composerMixes, MIXES_VERSION, melangerSeede, creneauPour, heureLocale } from './musique-mixes.mjs';
+import { migrerEcoute, enregistrerEcoute, titresZappes, artistesZappes, sqlPoids, sqlZap, sqlFini, sqlArtisteConnu, SQL_HISTO_SECONDES } from './ecoute.mjs';
+import { schemaAudio, audioConnu, demanderAnalyse, demarrerAnalyse, etatAnalyse } from './analyse.mjs';
 import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -79,6 +81,9 @@ export function ouvrirBase() {
       db.exec('UPDATE history SET duration = (SELECT tm.duration FROM track_meta tm WHERE tm.video_id = history.video_id) WHERE duration IS NULL');
     }
   } catch (e) {}
+  // Écoute réelle (history.listened) + analyses audio (track_audio).
+  migrerEcoute(db);
+  try { schemaAudio(db); } catch (e) {}
   try { db.exec('PRAGMA wal_checkpoint(TRUNCATE)'); } catch (e) {}
   if (!globalThis.__walTimer) {
     globalThis.__walTimer = setInterval(function () {
@@ -341,10 +346,10 @@ function uniques(list) {
 function affinites(d, userId) {
   return d.prepare(
     'SELECT artiste, SUM(p) AS p FROM (' +
-    ' SELECT artist AS artiste, 2.0 AS p FROM likes WHERE user_id = ? AND length(trim(artist)) > 0' +
-    ' UNION ALL SELECT artist AS artiste, CASE WHEN at >= datetime(\'now\', \'-14 day\') THEN 1.6 WHEN at >= datetime(\'now\', \'-60 day\') THEN 1.0 ELSE 0.5 END AS p FROM history WHERE user_id = ? AND length(trim(artist)) > 0' +
-    ' UNION ALL SELECT pt.artist AS artiste, 0.4 AS p FROM playlist_tracks pt JOIN playlists p ON p.id = pt.playlist_id WHERE p.user_id = ? AND length(trim(pt.artist)) > 0' +
-    ') GROUP BY artiste ORDER BY p DESC LIMIT 10').all(userId, userId, userId);
+    ' SELECT artist AS artiste, 2.0 AS p FROM likes WHERE user_id = ? AND ' + sqlArtisteConnu('artist') +
+    ' UNION ALL SELECT h.artist AS artiste, (CASE WHEN h.at >= datetime(\'now\', \'-14 day\') THEN 1.6 WHEN h.at >= datetime(\'now\', \'-60 day\') THEN 1.0 ELSE 0.5 END) * ' + sqlPoids('h') + ' AS p FROM history h WHERE h.user_id = ? AND ' + sqlArtisteConnu('h.artist') + '' +
+    ' UNION ALL SELECT pt.artist AS artiste, 0.4 AS p FROM playlist_tracks pt JOIN playlists p ON p.id = pt.playlist_id WHERE p.user_id = ? AND ' + sqlArtisteConnu('pt.artist') +
+    ') GROUP BY artiste HAVING SUM(p) > 0 ORDER BY p DESC LIMIT 10').all(userId, userId, userId);
 }
 
 export function moodsPour(d, userId, lang) {
@@ -380,8 +385,11 @@ function connus(d, userId) {
 function rejetes(d, userId) {
   const s = new Set();
   try { for (const r of d.prepare("SELECT video_id FROM reco_feedback WHERE user_id = ? AND action = 'dismiss'").all(userId)) s.add(r.video_id); } catch (e) {}
+  // Zappés à répétition (écoute réelle) : traités comme « pas intéressé » pour mix, radio et recos.
+  for (const id of titresZappes(d, userId)) s.add(id);
   return s;
 }
+const normA = (a) => String(a || '').trim().toLowerCase();
 
 function secours(d, userId, n) {
   const likes = d.prepare('SELECT video_id, title, artist FROM likes WHERE user_id = ? ORDER BY added_at DESC LIMIT 120').all(userId)
@@ -417,9 +425,10 @@ async function calculerRecos(userId) {
   const d = ouvrirBase();
   const artistes = affinites(d, userId);
   const vus = connus(d, userId);
+  const artZ = artistesZappes(d, userId);
   const items = [];
   try {
-    const seeds = d.prepare('SELECT video_id, title, artist FROM history WHERE user_id = ? ORDER BY id DESC LIMIT 12').all(userId)
+    const seeds = d.prepare('SELECT h.video_id, h.title, h.artist FROM history h WHERE h.user_id = ? AND NOT ' + sqlZap('h') + ' ORDER BY h.id DESC LIMIT 12').all(userId)
       .concat(d.prepare('SELECT video_id, title, artist FROM likes WHERE user_id = ? ORDER BY RANDOM() LIMIT 6').all(userId));
     const vusSeed = new Set();
     const choisis = [];
@@ -434,7 +443,7 @@ async function calculerRecos(userId) {
       let pris = 0;
       for (const x of rel) {
         if (pris >= 5 || items.length >= 40) break;
-        if (vus.has(x.videoId) || FILTRE_MIXTE.test(x.title)) continue;
+        if (vus.has(x.videoId) || FILTRE_MIXTE.test(x.title) || artZ.has(normA(x.artist))) continue;
         if (x.duration && (x.duration < 60 || x.duration > 600)) continue;
         vus.add(x.videoId);
         items.push({ videoId: x.videoId, title: x.title, artist: x.artist, seed: (s.artist || s.title || 'proche'), duration: x.duration, source: 'related' });
@@ -537,15 +546,75 @@ export function statsPour(d, userId, mois) {
   const c = statsCache.get(cle);
   if (c && Date.now() - c.at < 60000) return c.items;
   const since = '-' + mois + ' month';
-  const jo = "FROM history h LEFT JOIN track_meta tm ON tm.video_id = h.video_id WHERE h.user_id = ? AND h.at >= datetime('now', ?)";
-  const totals = d.prepare('SELECT COUNT(*) AS plays, COALESCE(SUM(COALESCE(NULLIF(h.duration, 0), NULLIF(tm.duration, 0), 0)), 0) / 60.0 AS minutes, COUNT(DISTINCT h.video_id) AS tracks ' + jo).get(userId, since);
-  const topTracks = d.prepare('SELECT h.video_id AS videoId, MAX(h.title) AS title, MAX(h.artist) AS artist, COUNT(*) AS plays, COALESCE(MAX(tm.duration), 0) AS duration ' + jo + ' GROUP BY h.video_id ORDER BY plays DESC LIMIT 20').all(userId, since);
-  const topArtists = d.prepare("SELECT h.artist AS artist, COUNT(*) AS plays, COALESCE(SUM(COALESCE(NULLIF(h.duration, 0), NULLIF(tm.duration, 0), 0)), 0) / 60.0 AS minutes " + jo + " AND length(trim(h.artist)) > 0 GROUP BY h.artist ORDER BY plays DESC LIMIT 12").all(userId, since);
-  const perMonth = d.prepare("SELECT strftime('%Y-%m', h.at) AS month, COUNT(*) AS plays, COALESCE(SUM(COALESCE(NULLIF(h.duration, 0), NULLIF(tm.duration, 0), 0)), 0) / 60.0 AS minutes " + jo + ' GROUP BY month ORDER BY month').all(userId, since);
+  // Secondes mesurées, sinon estimées (voir SQL_HISTO_SECONDES) : une vidéo de 10 h lancée puis
+  // abandonnée ne compte plus pour 10 h.
+  const jo = 'FROM ' + SQL_HISTO_SECONDES + " e WHERE e.at >= datetime('now', ?)";
+  const MIN = 'COALESCE(SUM(e.s), 0) / 60.0';
+  const totals = d.prepare('SELECT COUNT(*) AS plays, ' + MIN + ' AS minutes, COUNT(DISTINCT e.video_id) AS tracks ' + jo).get(userId, since);
+  const topTracks = d.prepare('SELECT e.video_id AS videoId, MAX(e.title) AS title, MAX(e.artist) AS artist, COUNT(*) AS plays, COALESCE(MAX(e.tm_duration), 0) AS duration ' + jo + ' GROUP BY e.video_id ORDER BY plays DESC LIMIT 20').all(userId, since);
+  const topArtists = d.prepare('SELECT e.artist AS artist, COUNT(*) AS plays, ' + MIN + ' AS minutes ' + jo + ' AND ' + sqlArtisteConnu('e.artist') + ' GROUP BY e.artist ORDER BY plays DESC LIMIT 12').all(userId, since);
+  const perMonth = d.prepare("SELECT strftime('%Y-%m', e.at) AS month, COUNT(*) AS plays, " + MIN + ' AS minutes ' + jo + ' GROUP BY month ORDER BY month').all(userId, since);
   const items = { totals: { plays: totals.plays, minutes: Math.round(totals.minutes), tracks: totals.tracks }, topTracks, topArtists, perMonth };
   statsCache.set(cle, { at: Date.now(), items });
   if (statsCache.size > 60) statsCache.delete(statsCache.keys().next().value);
   return items;
+}
+
+// Récap d'un mois (heure locale de l'utilisateur) : minutes réellement écoutées, tops, découvertes,
+// moment favori, meilleur jour, plus longue série de jours d'écoute.
+export function recapPour(d, userId, mois, tzMin) {
+  const m = /^(\d{4})-(\d{2})$/.exec(String(mois || ''));
+  const maintenant = new Date(Date.now() + tzMin * 60000);
+  const y = m ? Number(m[1]) : maintenant.getUTCFullYear();
+  const mo = m ? Number(m[2]) : maintenant.getUTCMonth() + 1;
+  const iso = (t) => new Date(t).toISOString().slice(0, 19).replace('T', ' ');
+  const a = iso(Date.UTC(y, mo - 1, 1) - tzMin * 60000);
+  const b = iso(Date.UTC(y, mo, 1) - tzMin * 60000);
+  // e.s : secondes mesurées, sinon estimées (durée limitée par le titre suivant et à 30 min).
+  const W = ' FROM ' + SQL_HISTO_SECONDES + ' e WHERE e.at >= ? AND e.at < ?';
+  const ART = sqlArtisteConnu('e.artist');
+  const tot = d.prepare('SELECT COUNT(*) AS plays, COALESCE(SUM(e.s), 0) / 60.0 AS minutes, COUNT(DISTINCT e.video_id) AS tracks, COUNT(DISTINCT CASE WHEN ' + ART + ' THEN lower(trim(e.artist)) END) AS artists, SUM(CASE WHEN e.listened IS NOT NULL THEN 1 ELSE 0 END) AS mesures, SUM(CASE WHEN ' + sqlZap('e') + ' THEN 1 ELSE 0 END) AS zaps, SUM(CASE WHEN ' + sqlFini('e') + ' THEN 1 ELSE 0 END) AS finis' + W).get(userId, a, b);
+  const topArtists = d.prepare('SELECT MAX(e.artist) AS artist, COUNT(*) AS plays, COALESCE(SUM(e.s), 0) / 60.0 AS minutes' + W + ' AND ' + ART + ' GROUP BY lower(trim(e.artist)) ORDER BY minutes DESC, plays DESC LIMIT 5').all(userId, a, b)
+    .map((r) => ({ artist: r.artist, plays: r.plays, minutes: Math.round(r.minutes) }));
+  const topTracks = d.prepare('SELECT e.video_id AS videoId, MAX(e.title) AS title, MAX(e.artist) AS artist, SUM(CASE WHEN ' + sqlZap('e') + ' THEN 0 ELSE 1 END) AS plays, COALESCE(MAX(e.tm_duration), MAX(e.duration), 0) AS duration' + W + ' GROUP BY e.video_id HAVING plays > 0 ORDER BY plays DESC, MAX(e.at) DESC LIMIT 5').all(userId, a, b);
+  const nouveaux = d.prepare('SELECT COUNT(*) AS n FROM (SELECT lower(trim(artist)) AS ar, MIN(at) AS premier FROM history WHERE user_id = ? AND ' + sqlArtisteConnu('artist') + ' GROUP BY ar) WHERE premier >= ? AND premier < ?').get(userId, a, b).n;
+  const lignes = d.prepare('SELECT e.at AS at, e.s AS s' + W).all(userId, a, b);
+  const parCreneau = new Map();
+  const parJour = new Map();
+  for (const l of lignes) {
+    const iso2 = String(l.at).replace(' ', 'T') + 'Z';
+    const t = Date.parse(iso2);
+    if (!Number.isFinite(t)) continue;
+    const loc = new Date(t + tzMin * 60000);
+    const cr = creneauPour(loc.getUTCHours());
+    parCreneau.set(cr, (parCreneau.get(cr) || 0) + Number(l.s || 0));
+    const jour = loc.toISOString().slice(0, 10);
+    parJour.set(jour, (parJour.get(jour) || 0) + Number(l.s || 0));
+  }
+  let slot = null;
+  for (const [k, v] of parCreneau) if (!slot || v > slot.s) slot = { key: k, s: v };
+  let best = null;
+  for (const [k, v] of parJour) if (!best || v > best.s) best = { date: k, s: v };
+  const jours = Array.from(parJour.keys()).sort();
+  let serie = 0, cours = 0, prec = 0;
+  for (const j of jours) {
+    const t = Date.parse(j + 'T00:00:00Z');
+    cours = prec && t - prec === 86400000 ? cours + 1 : 1;
+    if (cours > serie) serie = cours;
+    prec = t;
+  }
+  const moisDispo = d.prepare("SELECT DISTINCT strftime('%Y-%m', datetime(at, ? || ' minutes')) AS m FROM history WHERE user_id = ? AND at >= datetime('now', '-13 month') ORDER BY m DESC").all(String(tzMin), userId).map((r) => r.m);
+  return {
+    month: String(y).padStart(4, '0') + '-' + String(mo).padStart(2, '0'),
+    totals: { plays: tot.plays || 0, minutes: Math.round(tot.minutes || 0), tracks: tot.tracks || 0, artists: tot.artists || 0 },
+    ecoute: { mesures: tot.mesures || 0, zaps: tot.zaps || 0, finis: tot.finis || 0 },
+    topArtists, topTracks: topTracks.map((r) => ({ videoId: r.videoId, title: r.title || '', artist: r.artist || '', plays: r.plays, duration: Number(r.duration) || 0 })),
+    newArtists: nouveaux || 0,
+    slot: slot ? { key: slot.key, minutes: Math.round(slot.s / 60) } : null,
+    bestDay: best ? { date: best.date, minutes: Math.round(best.s / 60) } : null,
+    streak: serie,
+    months: moisDispo,
+  };
 }
 
 function smartPour(d, userId, key) {
@@ -568,9 +637,9 @@ export function radioSync(d, userId, seed, n) {
   const rej = rejetes(d, userId);
   let artiste = '';
   if (/^[A-Za-z0-9_-]{11}$/.test(seed)) {
-    const src = d.prepare('SELECT artist FROM likes WHERE video_id = ? AND length(trim(artist)) > 0 LIMIT 1').get(seed)
-      || d.prepare('SELECT artist FROM playlist_tracks WHERE video_id = ? AND length(trim(artist)) > 0 LIMIT 1').get(seed)
-      || d.prepare('SELECT artist FROM history WHERE video_id = ? AND length(trim(artist)) > 0 LIMIT 1').get(seed)
+    const src = d.prepare('SELECT artist FROM likes WHERE video_id = ? AND ' + sqlArtisteConnu('artist') + ' LIMIT 1').get(seed)
+      || d.prepare('SELECT artist FROM playlist_tracks WHERE video_id = ? AND ' + sqlArtisteConnu('artist') + ' LIMIT 1').get(seed)
+      || d.prepare('SELECT artist FROM history WHERE video_id = ? AND ' + sqlArtisteConnu('artist') + ' LIMIT 1').get(seed)
       || d.prepare('SELECT artist FROM resolve_cache WHERE video_id = ? LIMIT 1').get(seed);
     artiste = (src && src.artist) || '';
   } else artiste = String(seed || '').slice(0, 100);
@@ -597,6 +666,7 @@ async function radioCalcul(userId, seed, n) {
   const cle = userId + ':' + seed;
   const d = ouvrirBase();
   const rej = rejetes(d, userId);
+  const artZ = artistesZappes(d, userId);
   let items = [];
   if (/^[A-Za-z0-9_-]{11}$/.test(seed)) {
     const rel = await reliePiped(seed);
@@ -611,6 +681,11 @@ async function radioCalcul(userId, seed, n) {
       if (dur && (dur < 60 || dur > 600)) continue;
       items.push({ videoId: vid, title: t, artist: ch || String(seed), duration: dur, seed: String(seed), source: 'radio' });
     }
+  }
+  // Artistes que tu zappes presque toujours : écartés, sauf s'ils sont la graine elle-même.
+  if (artZ.size) {
+    const garde = items.filter((x) => !artZ.has(normA(x.artist)) || normA(x.artist) === normA(seed));
+    if (garde.length >= 6) items = garde;
   }
   if (items.length < 6) items = radioSync(d, userId, seed, n);
   items = uniques(items).slice(0, n);
@@ -629,29 +704,45 @@ export function radioImmediate(d, userId, seed, n) {
   return items;
 }
 
-function mixes2sync(userId) {
+function tzValide(tz) {
+  const n = Number(tz);
+  return Number.isFinite(n) && Math.abs(n) <= 14 * 60 ? Math.round(n) : -new Date().getTimezoneOffset();
+}
+// Fuseau du dernier calcul par compte (le warm recalcule pour le même créneau local).
+const tzMixes = new Map();
+function mixes2sync(userId, tz) {
   const d = ouvrirBase();
   const seedJour = new Date().toISOString().slice(0, 10);
+  const tzMin = tzValide(tz === undefined || tz === null || tz === '' ? tzMixes.get(userId) : tz);
+  tzMixes.set(userId, tzMin);
+  if (tzMixes.size > 200) tzMixes.delete(tzMixes.keys().next().value);
+  const creneau = creneauPour(heureLocale(new Date().toISOString().slice(0, 19).replace('T', ' '), tzMin));
+  // Cache valable pour le jour ET le créneau : le mix du moment change 4 fois par jour.
   const c = mixesCache.get(userId);
-  if (c && c.seed === seedJour && Date.now() - c.at < MIXES_TTL) return c.resp;
+  if (c && c.seed === seedJour && c.resp && c.resp.creneau === creneau && Date.now() - c.at < MIXES_TTL) return c.resp;
   const row = d.prepare('SELECT json, at, seed FROM mix_cache WHERE user_id = ?').get(userId);
   if (row && row.seed === seedJour && Date.now() - row.at < MIXES_TTL) {
-    try { const p = JSON.parse(row.json); if (p && p.v === MIXES_VERSION) { mixesCache.set(userId, { at: row.at, seed: row.seed, resp: p }); return p; } } catch (e) {}
+    try { const p = JSON.parse(row.json); if (p && p.v === MIXES_VERSION && p.creneau === creneau) { mixesCache.set(userId, { at: row.at, seed: row.seed, resp: p }); return p; } } catch (e) {}
   }
   compteSqlMixes = 0;
   const q = (sql, ...a) => { compteSqlMixes++; return d.prepare(sql).all(...a); };
   compteSqlMixes++;
   const aff = affinites(d, userId);
   const likes = q('SELECT l.video_id, l.title, l.artist, COALESCE(tm.duration, 0) AS duration FROM likes l LEFT JOIN track_meta tm ON tm.video_id = l.video_id WHERE l.user_id = ? ORDER BY l.added_at DESC, l.video_id ASC LIMIT 200', userId);
-  const history90 = q("SELECT h.video_id, h.title, h.artist, COALESCE(h.duration, tm.duration, 0) AS duration, h.at FROM history h LEFT JOIN track_meta tm ON tm.video_id = h.video_id WHERE h.user_id = ? AND h.at >= datetime('now','-90 day') ORDER BY h.at DESC, h.id DESC LIMIT 600", userId);
+  const history90 = q("SELECT h.video_id, h.title, h.artist, COALESCE(h.duration, tm.duration, 0) AS duration, h.at, h.listened FROM history h LEFT JOIN track_meta tm ON tm.video_id = h.video_id WHERE h.user_id = ? AND h.at >= datetime('now','-90 day') ORDER BY h.at DESC, h.id DESC LIMIT 600", userId);
   const playlists = q('SELECT pt.video_id, pt.title, pt.artist, COALESCE(tm.duration, 0) AS duration FROM playlist_tracks pt JOIN playlists p ON p.id = pt.playlist_id LEFT JOIN track_meta tm ON tm.video_id = pt.video_id WHERE p.user_id = ? ORDER BY (pt.position IS NULL), pt.position, pt.video_id ASC LIMIT 400', userId);
-  const boucle = q('SELECT video_id, title, artist, COUNT(*) AS c FROM history WHERE user_id = ? GROUP BY video_id ORDER BY c DESC, video_id ASC LIMIT 60', userId);
+  // « En boucle » : les écoutes zappées ne comptent pas.
+  const boucle = q('SELECT h.video_id, h.title, h.artist, SUM(CASE WHEN ' + sqlZap('h') + ' THEN 0 ELSE 1 END) AS c FROM history h WHERE h.user_id = ? GROUP BY h.video_id HAVING c > 0 ORDER BY c DESC, h.video_id ASC LIMIT 60', userId);
   const archives = q("SELECT video_id, title, artist, COUNT(*) AS c FROM history WHERE user_id = ? AND at < datetime('now','-90 day') GROUP BY video_id ORDER BY c DESC, video_id ASC LIMIT 120", userId);
   const rejSet = rejetes(d, userId);
   const recRaw = lireRecos(d, userId);
   const rec = Array.isArray(recRaw) ? recRaw : (recRaw && Array.isArray(recRaw.items) ? recRaw.items : []);
   const corpusDistincts = new Set([].concat(likes, history90, playlists, boucle, archives).map((r) => r.video_id)).size;
-  const resp = composerMixes({ userId, seedJour, affinites: aff, likes, history90, playlists, boucle, archives, rejetes: rejSet, recos: rec, corpusDistincts });
+  let audio = new Map();
+  try { audio = audioConnu(d, [].concat(likes, history90, playlists, boucle, archives).map((r) => r.video_id).concat(rec.map((r) => r && r.videoId))); } catch (e) {}
+  const zappes = titresZappes(d, userId);
+  const resp = composerMixes({ userId, seedJour, affinites: aff, likes, history90, playlists, boucle, archives, rejetes: rejSet, recos: rec, corpusDistincts, audio, zappes, moment: { creneau, tz: tzMin } });
+  resp.creneau = creneau;
   if (resp && resp.cold) {
     try {
       const pool = q('SELECT DISTINCT video_id, title, artist FROM resolve_cache WHERE video_id IS NOT NULL AND length(video_id) = 11 LIMIT 240');
@@ -748,9 +839,11 @@ async function mixesLegacy(userId) {
   return items;
 }
 
+let analyseLancee = false;
 export function handleMusique(req, res, path, url) {
   if (!path.startsWith('/api/mus/')) return false;
   const d = ouvrirBase();
+  if (!analyseLancee) { analyseLancee = true; try { demarrerAnalyse({ dataDir: DATA, ouvrir: ouvrirBase }); } catch (e) {} }
   const json = (code, obj) => {
     res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
     res.end(JSON.stringify(obj));
@@ -1005,6 +1098,32 @@ export function handleMusique(req, res, path, url) {
         return json(200, { ok: true });
       }
 
+      // Écoute réelle : secondes vraiment écoutées du titre (max conservé sur l'entrée récente).
+      if (route === '/listen' && req.method === 'POST') {
+        const b = await corps(req);
+        const vid = String(b.videoId || '');
+        if (!/^[A-Za-z0-9_-]{11}$/.test(vid) || /^ep/.test(vid)) return json(400, { error: 'videoId' });
+        const r = enregistrerEcoute(d, u.id, vid, b.listened, b.duration, texte(b.title, 300), texte(b.artist, 300));
+        for (const k of Array.from(statsCache.keys())) { if (k.indexOf(u.id + ':') === 0) statsCache.delete(k); }
+        return json(200, { ok: true, cree: r.cree });
+      }
+      // Analyse audio connue (volume, silences, énergie) ; les inconnus en cache local sont mis en file.
+      if (route === '/audio' && req.method === 'GET') {
+        const ids = String(url.searchParams.get('ids') || '').split(',').filter((x) => /^[A-Za-z0-9_-]{11}$/.test(x)).slice(0, 60);
+        const connu = audioConnu(d, ids);
+        const items = {};
+        for (const [id, r] of connu) items[id] = { gain: r.gain || 0, intro: r.intro || 0, outro: r.outro || 0, dur: r.dur || 0, energy: r.energy, bpm: r.bpm };
+        const manquants = ids.filter((x) => !connu.has(x));
+        if (manquants.length) demanderAnalyse(manquants);
+        return json(200, { items });
+      }
+      if (route === '/analyse' && req.method === 'GET') {
+        return json(200, etatAnalyse());
+      }
+      if (route === '/recap' && req.method === 'GET') {
+        return json(200, recapPour(d, u.id, url.searchParams.get('month'), tzValide(url.searchParams.has('tz') ? url.searchParams.get('tz') : undefined)));
+      }
+
       if (route === '/import/preview' && req.method === 'POST') {
         const b = await corps(req);
         try {
@@ -1075,7 +1194,7 @@ export function handleMusique(req, res, path, url) {
         return json(200, await mix(u.id, n));
       }
       if (route === '/mixes2' && req.method === 'GET') {
-        const resp = mixes2sync(u.id);
+        const resp = mixes2sync(u.id, url.searchParams.has('tz') ? url.searchParams.get('tz') : undefined);
         void warmMixes(u.id);
         try { prefetcher((resp.mixes || []).slice(0, 3).map((x) => x.tracks && x.tracks[0] && x.tracks[0].videoId).filter(Boolean)); } catch (e) {}
         return json(200, resp);

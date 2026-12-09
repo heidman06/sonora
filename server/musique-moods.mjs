@@ -100,11 +100,16 @@ export function normaliser(texte) {
   return String(texte || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
 }
 
+// Artistes « vides » (métadonnées absentes : yt-dlp écrit « NA ») : jamais une graine, un ancrage
+// de mix ni un artiste des statistiques.
+export const ARTISTES_VIDES = ['na', 'n/a', 'n a', 'unknown', 'unknown artist', 'none', 'null', 'undefined', '-'];
+const VIDES_NORM = new Set(ARTISTES_VIDES.map((x) => normaliser(x)).filter(Boolean));
+
 export function normaliserArtiste(nom) {
   let s = normaliser(nom);
   s = s.replace(/\s+topic$/, '').trim();
   s = s.split(/\s+(feat|ft)\s+/)[0].split(',')[0].trim();
-  return s;
+  return VIDES_NORM.has(s) ? '' : s;
 }
 
 export function catalogueStatique(lang) {

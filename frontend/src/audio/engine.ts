@@ -10,7 +10,9 @@ import { fetchSegmentState, watchHlsSegment } from './hlsSkip'
 import { frozenWhileAway, mayAutoResume } from './resumePolicy'
 import { documentTitleFor, mediaArtwork, wantsSeekButtons } from './mediaMeta'
 import { isArtMissing } from '../lib/img'
-import type { Account, AuthResponse, DownloadRecord, Lang, PlaylistSummary, Track } from '../lib/types'
+import { ListenTracker, type ListenKind } from './listenTracker'
+import { newRadio, noteFinal, noteLike, nextSeed, freshTracks, steeredQueue, REFILL_BELOW, type RadioSession } from './radioSteer'
+import type { Account, AudioInfo, AuthResponse, DownloadRecord, Lang, PlaylistSummary, Track } from '../lib/types'
 
 export const IS_IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
   (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
@@ -42,6 +44,8 @@ export interface PlayerState {
   stale: { playlists: boolean; likes: boolean }
   sleep: { mode: string; endsAt: number }
   crossfade: number
+  /** Volume égal entre les titres + blancs de début/fin coupés (analyse serveur). */
+  smart: boolean
   rate: number
   swUpdate: boolean
   authError: string
@@ -81,6 +85,7 @@ function initialState(): PlayerState {
     stale: { playlists: false, likes: false },
     sleep: { mode: 'off', endsAt: 0 },
     crossfade: storage.get('crossfade', 0),
+    smart: storage.get('smart', true),
     rate: storage.get('rate', 1),
     swUpdate: false,
     authError: '',
@@ -146,6 +151,21 @@ export class PlayerEngine {
   private xfade: CrossfadeHandle | null = null
   private sleepHalted = false
   private onToast: ToastFn | null = null
+  /** Écoute réelle : secondes vraiment écoutées, envoyées au serveur (goûts, mix, stats). */
+  private tracker = new ListenTracker({
+    send: (t, seconds, duration) => this.api.listen(t, seconds, duration),
+    final: (t, kind, natural) => this.onListenFinal(t, kind, natural),
+  })
+  /** Prochain changement de titre = fin naturelle (pas un zap). */
+  private advanceNatural = false
+  /** Titres de la file iOS joués en entier pendant que l'app dormait. */
+  private crossedTracks: Track[] = []
+  /** Analyses audio connues (volume égal, blancs). */
+  private audioInfo = new Map<string, AudioInfo>()
+  private audioAskedAt = new Map<string, number>()
+  private outroDoneFor = ''
+  /** Radio adaptative en cours (null hors radio). */
+  private radio: RadioSession | null = null
 
   constructor() {
     this.media = document.createElement('audio')
@@ -170,7 +190,8 @@ export class PlayerEngine {
     })
     this.xfade = installCrossfade({
       media: this.media,
-      read: () => ({ hls: this.state.hls, repeat: this.state.repeat, currentTime: this.state.currentTime, duration: this.state.duration, volume: this.state.volume, sleepMode: this.state.sleep.mode, sleepEndsAt: this.state.sleep.endsAt, sleepHalted: this.sleepHalted }),
+      read: () => ({ hls: this.state.hls, repeat: this.state.repeat, currentTime: this.state.currentTime, duration: this.effectiveEnd(), volume: this.effVolume(this.state.current?.id), sleepMode: this.state.sleep.mode, sleepEndsAt: this.state.sleep.endsAt, sleepHalted: this.sleepHalted }),
+      nextVolume: () => this.effVolume(this.state.queue[this.currentIndex() + 1]?.id),
       fade: () => (this.state.current?.kind === 'episode' ? 0 : this.state.crossfade),
       next: () => { const n = this.state.queue[this.currentIndex() + 1]; return n && n.kind !== 'episode' ? { id: n.id, duration: n.duration || 0 } : null },
       startSecondary: async (src) => {
@@ -202,7 +223,7 @@ export class PlayerEngine {
         if (!track) {
           // Primaire encore là : simple abandon. Déjà terminé : on enchaîne normalement.
           if (!this.media.ended) throw new Error('no next')
-          stopFade(); this.media.volume = this.state.volume
+          stopFade(); this.media.volume = this.effVolume(this.state.current?.id)
           window.setTimeout(() => this.playNext(true), 0)
           return
         }
@@ -218,7 +239,7 @@ export class PlayerEngine {
         try { await this.media.play() } catch {
           // Le primaire est déjà remplacé : plus d'« abandon » possible. Repli sur
           // l'enchaînement normal du titre suivant, pour ne jamais rester muet et désynchronisé.
-          stopFade(); this.media.volume = this.state.volume
+          stopFade(); this.media.volume = this.effVolume(this.state.current?.id)
           window.setTimeout(() => {
             const qi = this.state.queue.findIndex((t) => t.id === track.id)
             if (qi >= 0) void this.playTrack(track, this.state.queue, qi)
@@ -233,7 +254,7 @@ export class PlayerEngine {
             this.media.addEventListener('seeked', () => { window.clearTimeout(t); r() }, { once: true })
           })
         }
-        this.media.volume = this.state.volume
+        this.media.volume = this.effVolume(track.id)
         stopFade()
         if (this.sleepHalted) {
           this.media.pause()
@@ -241,6 +262,7 @@ export class PlayerEngine {
           this.toast(tr(this.state.lang, 'sleepDone'))
           return // pas d'historique fantôme ni de reprise sur le suivant
         }
+        this.advanceNatural = true // fondu enchaîné : le titre précédent est allé au bout
         this.patch({ current: track, currentTime: this.media.currentTime || position, duration: track.duration || this.state.duration })
         this.persistQueue()
         this.api.pushHistory(track)
@@ -253,7 +275,7 @@ export class PlayerEngine {
         if (this.fadeBlobUrl && this.fadeBlobId && !this.preload) { this.preload = { id: this.fadeBlobId, url: this.fadeBlobUrl }; this.fadeBlobUrl = '' }
         this.fadeBlobId = ''
         this.revokeFadeBlob()
-        this.media.volume = this.state.volume
+        this.media.volume = this.effVolume(this.state.current?.id)
       },
       rampTick: (a, b) => { this.media.volume = a; if (this.fadeMedia) this.fadeMedia.volume = b },
     })
@@ -281,7 +303,162 @@ export class PlayerEngine {
     if ('current' in patch && patch.current !== prevCurrent) this.updateMediaSession()
     // File iOS : chaque nouveau titre (auto, suivant, précédent) est vérifié côté serveur.
     if ('current' in patch && this.hls.active && patch.current && patch.current.id !== prevCurrent?.id) this.checkHlsSegment(patch.current)
+    if ('current' in patch && (patch.current?.id || '') !== (prevCurrent?.id || '')) {
+      const natural = this.advanceNatural
+      const crossed = this.crossedTracks
+      this.advanceNatural = false
+      this.crossedTracks = []
+      this.tracker.change(patch.current || null, { natural, crossed })
+      this.onTrackChanged()
+    }
     for (const listener of this.listeners) listener()
+  }
+
+  // ---------- volume égal, blancs coupés, radio adaptative ----------
+  private gainFor(id?: string): number {
+    if (!this.state.smart || !id) return 1
+    const a = this.audioInfo.get(id)
+    return a && a.gain < 0 ? Math.pow(10, a.gain / 20) : 1
+  }
+
+  private effVolume(id?: string, volume = this.state.volume): number {
+    return Math.max(0, Math.min(1, volume * this.gainFor(id)))
+  }
+
+  /** Fin utile du titre courant : avant le blanc final quand il est connu (mode direct). */
+  private effectiveEnd(): number {
+    const d = this.state.duration
+    const a = this.state.smart && !this.state.hls ? this.audioInfo.get(this.state.current?.id || '') : undefined
+    if (a && a.outro > 0 && d > 0 && d - a.outro >= 0.8 && a.outro > d * 0.5) return a.outro
+    return d
+  }
+
+  private introFor(id: string): number {
+    if (!this.state.smart) return 0
+    const a = this.audioInfo.get(id)
+    return a && a.intro >= 0.4 && a.intro < 20 ? a.intro : 0
+  }
+
+  private onTrackChanged(): void {
+    const cur = this.state.current
+    this.outroDoneFor = ''
+    if (!cur || cur.kind === 'episode') return
+    if (!this.hls.active && !this.xfade?.isActive()) this.media.volume = this.effVolume(cur.id)
+    this.refreshAudioInfo()
+    if (this.radio) void this.refillRadio()
+  }
+
+  /** Analyse du titre courant et des 3 suivants (mode direct ; la file iOS est traitée côté serveur). */
+  private refreshAudioInfo(): void {
+    if (!this.state.token || this.hls.active) return
+    const list = this.state.queue
+    const idx = this.currentIndex()
+    const now = Date.now()
+    const ids = list.slice(idx, idx + 4).filter((t) => t && t.id && t.kind !== 'episode' && !this.audioInfo.has(t.id) && now - (this.audioAskedAt.get(t.id) || 0) > 60000).map((t) => t.id)
+    if (!ids.length) return
+    for (const id of ids) this.audioAskedAt.set(id, now)
+    if (this.audioAskedAt.size > 400) this.audioAskedAt.clear()
+    void this.api.audio(ids).then((items) => {
+      for (const [id, a] of Object.entries(items)) this.audioInfo.set(id, a)
+      if (this.audioInfo.size > 600) this.audioInfo.delete(this.audioInfo.keys().next().value as string)
+      this.applyLateAudioInfo()
+    }).catch(() => {})
+  }
+
+  /** Analyse arrivée après le départ du titre : appliquée seulement s'il vient de commencer. */
+  private applyLateAudioInfo(): void {
+    const cur = this.state.current
+    if (!cur || !this.audioInfo.has(cur.id) || this.hls.active || this.xfade?.isActive()) return
+    const t = this.media.currentTime || 0
+    if (t > 4) return
+    const intro = this.introFor(cur.id)
+    if (intro && t < intro - 0.2 && t < 2) { try { this.media.currentTime = intro } catch { /* noop */ } }
+    const target = this.effVolume(cur.id)
+    const from = this.media.volume
+    if (Math.abs(from - target) < 0.01) return
+    const start = Date.now()
+    const tick = (): void => {
+      if (this.state.current?.id !== cur.id || this.xfade?.isActive()) return
+      const k = Math.min(1, (Date.now() - start) / 400)
+      this.media.volume = from + (target - from) * k
+      if (k < 1) window.setTimeout(tick, 40)
+    }
+    tick()
+  }
+
+  /** Blanc final (mode direct, sans fondu) : on enchaîne dès la fin de la musique. */
+  private checkOutro(): void {
+    const cur = this.state.current
+    if (!cur || cur.kind === 'episode' || this.hls.active || !this.state.smart) return
+    if (this.state.repeat === 'one' || this.state.sleep.mode === 'end' || this.sleepHalted) return
+    if (this.xfade?.isActive() || this.outroDoneFor === cur.id || this.media.paused) return
+    const end = this.effectiveEnd()
+    if (end >= this.state.duration || this.media.currentTime < end) return
+    this.outroDoneFor = cur.id
+    const queue = this.state.queue
+    const idx = this.currentIndex()
+    if (idx + 1 >= queue.length && this.state.repeat !== 'all') return // dernier titre : il finit normalement
+    this.advanceNatural = true
+    this.playNext(true)
+  }
+
+  setSmart(on: boolean): void {
+    storage.set('smart', on)
+    this.patch({ smart: on })
+    if (!this.hls.active && !this.xfade?.isActive()) this.media.volume = this.effVolume(this.state.current?.id)
+  }
+
+  /** Radio lancée depuis une ambiance, une recherche ou un titre : file adaptative. */
+  playRadio(seed: string, tracks: Track[]): void {
+    if (!tracks.length) return
+    this.radio = newRadio(seed)
+    void this.playTrack(tracks[0], tracks, 0, { keepRadio: true })
+  }
+
+  private onListenFinal(t: { id: string; artist: string }, kind: ListenKind, natural: boolean): void {
+    const r = this.radio
+    if (!r) return
+    if (noteFinal(r, t, kind, natural)) void this.steerRadio()
+  }
+
+  private applyRadioQueue(queue: Track[]): boolean {
+    // File iOS : la reconstruire coupe un instant le son ; jamais en arrière-plan (lecture non garantie).
+    if (this.hls.active && (document.visibilityState !== 'visible' || !this.state.playing)) return false
+    this.patch({ queue })
+    this.persistQueue()
+    if (this.hls.active) this.rebuildHls(Math.max(0, queue.findIndex((t) => t.id === this.state.current?.id)))
+    return true
+  }
+
+  private async steerRadio(): Promise<void> {
+    const r = this.radio
+    if (!r || r.busy) return
+    r.busy = true
+    try {
+      const fresh = r.streak >= 2 ? await this.api.radio(nextSeed(r), 30).catch(() => [] as Track[]) : []
+      if (this.radio !== r) return
+      const queue = this.state.queue
+      const idx = queue.findIndex((t) => t.id === this.state.current?.id)
+      if (idx < 0) return
+      const next = steeredQueue(queue, idx, fresh, r)
+      if (next.map((t) => t.id).join() === queue.map((t) => t.id).join()) return
+      if (this.applyRadioQueue(next) && fresh.length) r.streak = 0
+    } finally { r.busy = false }
+  }
+
+  private async refillRadio(): Promise<void> {
+    const r = this.radio
+    if (!r || r.busy) return
+    const queue = this.state.queue
+    const idx = queue.findIndex((t) => t.id === this.state.current?.id)
+    if (idx < 0 || queue.length - idx - 1 >= REFILL_BELOW) return
+    r.busy = true
+    try {
+      const fresh = await this.api.radio(nextSeed(r), 30).catch(() => [] as Track[])
+      if (this.radio !== r) return
+      const add = freshTracks(fresh, this.state.queue, r)
+      if (add.length) this.applyRadioQueue(this.state.queue.concat(add).slice(-120))
+    } finally { r.busy = false }
   }
 
   // Titre indisponible en file iOS : le serveur sert du silence de la durée annoncée ; on le
@@ -481,6 +658,7 @@ export class PlayerEngine {
 
   async toggleLike(track: Track): Promise<void> {
     const liked = this.isLiked(track.id)
+    if (!liked && this.radio) noteLike(this.radio, track.id)
     const likes = liked ? this.state.likes.filter((t) => t.id !== track.id) : [track, ...this.state.likes]
     this.patch({ likes })
     storage.set(userKey(this.state.user, 'favs'), likes)
@@ -580,9 +758,11 @@ export class PlayerEngine {
     this.dropPreload()
   }
 
-  async playTrack(track: Track, queue?: Track[], index = 0, opts?: { startAt?: number; resume?: boolean }): Promise<void> {
+  async playTrack(track: Track, queue?: Track[], index = 0, opts?: { startAt?: number; resume?: boolean; keepRadio?: boolean }): Promise<void> {
     this.bootGestureArmed = true
     if (!track || !track.id) { this.toast(tr(this.state.lang, 'toastTrackNotFound')); return }
+    // Nouvelle file choisie (playlist, album, mix…) : fin de la radio adaptative.
+    if (queue && queue !== this.state.queue && queue !== this.hls.queue && !opts?.keepRadio) this.radio = null
     this.cancelFade()
     this.msPlayingKey = '' // nouvelle source : métadonnées reposées à son premier 'playing'
     this.sleepHalted = false // intention de lecture utilisateur : le crossfade redevient opérant
@@ -633,7 +813,7 @@ export class PlayerEngine {
   }
 
   private seekOnLoad(startAt: number): void {
-    if (!(startAt > 1)) return
+    if (!(startAt > 0.3)) return
     const go = (): void => { try { this.media.currentTime = startAt } catch { /* noop */ } }
     if (this.media.readyState >= 1) go()
     else this.media.addEventListener('loadedmetadata', go, { once: true })
@@ -666,6 +846,8 @@ export class PlayerEngine {
   }
 
   private async startDirect(track: Track, startAt = 0): Promise<void> {
+    if (!(startAt > 1)) startAt = Math.max(startAt, this.introFor(track.id))
+    if (track.kind !== 'episode') this.media.volume = this.effVolume(track.id)
     try {
       // Titre déjà préchargé en mémoire : départ immédiat, aucun aller-retour réseau ni IDB.
       const pre = this.takePreload(track.id)
@@ -741,23 +923,32 @@ export class PlayerEngine {
         durs.push(d)
       }
       this.hls = { active: true, queue, durs, offsets, cooldownUntil: 0 }
-      const url = location.origin + '/musique/hls/index.m3u8?ids=' + queue.map((t) => t.id).join(',') + '&durs=' + durs.join(',')
+      const cur = queue[Math.max(0, index)]?.id || ''
+      const url = location.origin + '/musique/hls/index.m3u8?ids=' + queue.map((t) => t.id).join(',') + '&durs=' + durs.join(',') + (cur ? '&cur=' + cur : '') + (this.state.smart ? '' : '&norm=0')
       this.media.src = url
       this.media.load()
       const startAt = Math.max(0, Math.min(opts.startAt || 0, (durs[Math.max(0, index)] || 0) - 2))
-      const target = (offsets[Math.max(0, index)] || 0) + startAt
-      this.media.addEventListener('loadedmetadata', () => {
+      const hlsRef = this.hls
+      // Position de départ : durées réelles (blancs coupés côté serveur) si déjà lues, sinon
+      // estimation, recalée dès que la playlist est lue (seulement si la lecture n'a pas bougé).
+      let seekedTo = -1
+      const seekStart = () => {
+        const target = (hlsRef.offsets[Math.max(0, index)] || 0) + startAt
         try { if (Math.abs(this.media.currentTime - target) > 1) this.media.currentTime = target } catch { /* noop */ }
-      }, { once: true })
+        seekedTo = target
+      }
+      this.media.addEventListener('loadedmetadata', seekStart, { once: true })
       void fetch(url, { cache: 'no-store' }).then((r) => r.text()).then((txt) => {
         const parsed = Array.from(txt.matchAll(/#EXTINF:([0-9.]+)/g)).map((m) => Number(m[1]))
-        if (parsed.length === this.hls.durs.length) {
-          const offsets2: number[] = []
-          let total = 0
-          for (const d of parsed) { offsets2.push(total); total += d }
-          this.hls.durs = parsed
-          this.hls.offsets = offsets2
-        }
+        if (this.hls !== hlsRef || parsed.length !== hlsRef.durs.length) return
+        const offsets2: number[] = []
+        let total = 0
+        for (const d of parsed) { offsets2.push(total); total += d }
+        const avant = hlsRef.offsets[Math.max(0, index)] || 0
+        hlsRef.durs = parsed
+        hlsRef.offsets = offsets2
+        const apres = offsets2[Math.max(0, index)] || 0
+        if (seekedTo >= 0 && Math.abs(apres - avant) > 1 && Math.abs(this.media.currentTime - seekedTo) < 3) seekStart()
       }).catch(() => {})
       this.patch({ current: queue[index] || queue[0], queue, duration: durs[index] || 0, currentTime: startAt, hls: true, loadingTrack: '' })
       // Le titre cliqué garde souvent le même id que `current` : vérification explicite.
@@ -866,7 +1057,7 @@ export class PlayerEngine {
 
   setVolume(v: number): void {
     const volume = Math.max(0, Math.min(1, v))
-    this.media.volume = volume
+    this.media.volume = this.effVolume(this.state.current?.id, volume)
     storage.set('volume', volume)
     this.patch({ volume })
   }
@@ -1023,7 +1214,7 @@ export class PlayerEngine {
       ? this.state.current
       : (this.state.queue.find((t) => t.id === seed) || this.state.likes.find((t) => t.id === seed) || { id: seed, title: seed, artist: '' })
     const list = tracks[0] && tracks[0].id === seed ? tracks : [seedTrack, ...tracks.filter((t) => t.id !== seed)]
-    void this.playTrack(list[0], list, 0)
+    this.playRadio(seed, list)
   }
 
   async downloadTrack(track: Track): Promise<void> {
@@ -1091,6 +1282,13 @@ export class PlayerEngine {
         const rel = Math.max(0, Math.min(dur, t - off))
         const current = this.hls.queue[idx] || this.state.current
         if (current && current.id !== this.state.current?.id) {
+          // Passage naturel (aucun saut demandé) : les titres traversés pendant que l'app dormait
+          // ont été joués en entier.
+          if (!this.tracker.jumping) {
+            const prevIdx = this.hls.queue.findIndex((t) => t.id === this.state.current?.id)
+            this.advanceNatural = true
+            this.crossedTracks = prevIdx >= 0 && idx > prevIdx + 1 ? this.hls.queue.slice(prevIdx + 1, idx).map((t, k) => ({ ...t, duration: this.hls.durs[prevIdx + 1 + k] || t.duration })) : []
+          }
           this.api.pushHistory(current)
           this.patch({ current, currentTime: rel, duration: dur, hls: true })
           this.updateMediaSession()
@@ -1100,18 +1298,24 @@ export class PlayerEngine {
           return
         }
         this.patch({ current, currentTime: rel, duration: dur, hls: true })
+        if (!this.media.paused && current) this.tracker.progress(current, rel, dur)
         this.updatePositionState()
         if (this.watchdogTries > 0) this.watchdogTries = 0
         return
       }
       const duration = Number.isFinite(this.media.duration) ? this.media.duration : (this.state.current?.duration || 0)
       this.patch({ currentTime: this.media.currentTime, duration })
+      if (!this.media.paused && this.state.current) this.tracker.progress(this.state.current, this.media.currentTime || 0, duration)
+      this.checkOutro()
       this.updatePositionState()
     })
+    // Tout déplacement de la tête de lecture (recherche, suivant en file iOS, reprise) : pas d'écoute créditée.
+    this.media.addEventListener('seeking', () => this.tracker.jump())
+    window.addEventListener('pagehide', () => this.tracker.flush())
     // Retour dans l'app : si la lecture n'a pas avancé pendant une longue absence (iOS l'a
     // figée ou coupée), on ne la relance pas toute seule ; elle reste en pause.
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'hidden') { this.hiddenAt = Date.now(); this.hiddenPos = this.media.currentTime || 0; return }
+      if (document.visibilityState === 'hidden') { this.hiddenAt = Date.now(); this.hiddenPos = this.media.currentTime || 0; this.tracker.flush(); return }
       if (!this.hiddenAt) return
       const progressed = this.lastProgressAt > this.hiddenAt || Math.abs((this.media.currentTime || 0) - this.hiddenPos) > 1
       const awayMs = Date.now() - this.hiddenAt
@@ -1144,6 +1348,7 @@ export class PlayerEngine {
         return
       }
       if (this.state.repeat === 'one') { this.media.currentTime = 0; void this.media.play(); return }
+      this.advanceNatural = true
       this.playNext(true)
     })
     this.media.addEventListener('error', () => this.onMediaError())

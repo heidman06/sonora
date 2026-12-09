@@ -1,5 +1,41 @@
 # Changelog
 
+## v2.27.1 - 2026-12-09
+- **Serveur plus fluide pendant l'analyse audio :** le calcul (silences, tempo, énergie) tourne dans un thread séparé (`node:worker_threads`, intégré à Node) au lieu de bloquer le serveur quelques centaines de ms par titre. Si le thread ne démarre pas ou dépasse 60 s, le calcul se fait dans le fil principal comme avant.
+- **Minutes non mesurées plafonnées** (statistiques et récap du mois) : une écoute sans mesure réelle ne compte plus la durée entière du titre, mais au plus le temps jusqu'au titre suivant et au plus 30 min. Avant, un live de 24 h lancé puis abandonné comptait 24 h et faussait le meilleur jour et l'artiste du mois.
+- **Artistes vides ignorés :** « NA », « N/A », « Unknown Artist »… ne sont plus pris pour des artistes. Ils n'apparaissent plus dans :
+  - les tops, le nombre d'artistes et les nouveaux artistes ;
+  - les « Parce que tu écoutes… », les mix quotidiens, les ambiances et la radio.
+- **Limite connue :** des scrobbles Subsonic envoyés en lot après une coupure réseau arrivent avec la même heure ; ils comptent donc presque 0 min, sauf le dernier.
+
+## v2.27.0 - 2026-12-08
+- **Écoute réelle mesurée :** l'app envoie combien de secondes chaque titre a vraiment été écouté (`POST /api/mus/listen`, colonne `history.listened`) :
+  - une recherche ou un « suivant » ne compte pas comme écoute ; un enchaînement écran verrouillé, si ;
+  - un titre zappé (moins de 30 s) ne pèse plus dans tes goûts, un titre fini (80 % ou plus) pèse davantage ;
+  - un titre zappé deux fois sans jamais être fini sort des mix, de la radio et des recos. Il reste dans ta bibliothèque ;
+  - les minutes des statistiques sont celles réellement écoutées quand elles sont connues.
+- **Volume égal et blancs coupés** (réglage « Volume égal + blancs coupés », activé par défaut) :
+  - les titres déjà en cache sont analysés en tâche de fond par le serveur (ffmpeg, priorité basse, rien n'est téléchargé pour ça) : volume (LUFS), silences de début et de fin, tempo, énergie ;
+  - un titre trop fort est baissé, jamais monté (cible −10 LUFS, au plus −14 dB) ;
+  - mode direct (bureau, Android) : les silences de début sont sautés et le titre suivant démarre dès la fin de la musique ;
+  - file iOS : le serveur prépare une variante corrigée du segment.
+- **Radio adaptative :** deux zaps d'affilée, ou deux zaps sur le même artiste, et la suite de la radio est recalculée :
+  - les nouveaux titres partent du dernier titre aimé ou écouté jusqu'au bout ;
+  - l'artiste zappé passe en fin de file ;
+  - la radio se remplit seule quand il reste moins de 5 titres.
+- **Mix du moment :** « Ton mix du matin / de l'après-midi / du soir / de nuit », selon l'heure locale :
+  - il reprend ce que tu écoutes habituellement à cette heure-là ;
+  - à défaut, il choisit les titres dont l'énergie convient au créneau.
+- **Transitions façon DJ :** l'ordre des mix suit une courbe d'énergie (montée, pic puis redescente ; montée le matin, descente la nuit) sans enchaîner deux fois le même artiste.
+- **Ambiances détectées au son :** Chill, Sport et Soirée se basent aussi sur l'énergie et le tempo analysés, pas seulement sur les titres et les artistes.
+- **« Parce que tu écoutes X · Y »** sur les mix construits à partir d'artistes, dont Découvertes.
+- **Récap du mois** (Statistiques) : minutes écoutées, part des titres écoutés jusqu'au bout, artiste du mois, nouveaux artistes, plus longue série de jours, moment préféré, meilleur jour, titres du mois, image partageable (1080×1350).
+- **Limites connues :**
+  - iPhone : un titre jamais analysé et absent du cache est joué sans correction la première fois ;
+  - iPhone : pas de fondu enchaîné, et le volume d'un titre seul n'est pas réglable par l'app ;
+  - la radio adaptative en file iOS ne se recalcule que quand l'app est au premier plan ;
+  - énergie, tempo et ambiances sont des estimations.
+
 ## v2.26.3 - 2026-12-08
 - **Plus de lecture qui démarre toute seule à la réouverture de l'app** (intimité) :
   - après une pause, un incident (flux expiré, réseau, serveur redémarré) ne relance plus le titre avec « Reconnexion… » : il reste affiché en pause, et la lecture suivante repart de la même position, sans nouvelle entrée d'historique ;

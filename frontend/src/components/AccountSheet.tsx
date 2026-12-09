@@ -103,12 +103,14 @@ export function AccountSheet({ state, lang, theme, onTheme, onClose }: Props) {
         <div className="acc-group">
           <div className="acc-row"><span>{tr(lang, 'language')}</span>{seg(['fr', 'en', 'es'] as const, state.lang as Lang, (v) => v.toUpperCase(), (v) => engine.setLang(v))}</div>
           <div className="acc-row"><span>{tr(lang, 'crossfade')}</span>{seg([0, 3, 6, 10] as const, state.crossfade as 0 | 3 | 6 | 10, (s) => (s === 0 ? tr(lang, 'crossfadeOff') : s + ' s'), (s) => engine.setCrossfade(s))}</div>
+          <div className="acc-row"><span>{tr(lang, 'smartAudio')}</span>{seg(['on', 'off'] as const, state.smart ? 'on' : 'off', (v) => tr(lang, v === 'on' ? 'smartOn' : 'smartOff'), (v) => engine.setSmart(v === 'on'))}</div>
           <div className="acc-row"><span>{tr(lang, 'theme')}</span>{seg(['dark', 'light'] as const, theme, (v) => tr(lang, v === 'dark' ? 'themeDark' : 'themeLight'), onTheme)}</div>
           {canInstall && <button className="acc-row" type="button" onClick={() => void promptInstall()}><span>{tr(lang, 'installApp')}</span><Icon name="download" size={17} /></button>}
           <div className="acc-row"><span>{tr(lang, 'version')}</span><span className="acc-meta">{__APP_VERSION__}</span></div>
           <button className="acc-row" type="button" onClick={() => void resetApp()}><span>{tr(lang, 'resetApp')}</span><Icon name="chev" size={16} /></button>
         </div>
         {state.hls && <p className="acc-note">{tr(lang, 'crossfadeIos')}</p>}
+        <p className="acc-note">{tr(lang, 'smartNote')}</p>
 
         {state.token && (
           <div className="acc-group" style={{ marginTop: 14 }}>

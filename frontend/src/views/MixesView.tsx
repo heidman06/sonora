@@ -31,7 +31,7 @@ export function MixesView({ lang, state, id, onPlay, onMenu }: Props) {
   }, [state.token, state.user])
   const play = (mix: MixesResponse['mixes'][number]) => {
     if (mix.tracks.length) { onPlay(mix.tracks[0], mix.tracks, 0); return }
-    if (mix.moodId) void engine.api.radio(qCoquille(lang, mix.moodId), 40).then((ts) => { if (ts.length) onPlay(ts[0], ts, 0) }).catch(() => {})
+    if (mix.moodId) { const q = qCoquille(lang, mix.moodId); void engine.api.radio(q, 40).then((ts) => { if (ts.length) engine.playRadio(q, ts) }).catch(() => {}) }
   }
   if (loading) return <div className="empty">{tr(lang, 'loading')}</div>
   const mixes = resp ? resp.mixes : []

@@ -59,6 +59,20 @@ export type Lang = 'fr' | 'en' | 'es'
 export interface MixSeed { t: 'key' | 'artist'; v: string }
 export interface MixSummary { key: string; labelKey: string; moodId?: string; n?: number; subtitleKey?: string; seeds: MixSeed[]; count: number; cover: string[]; tracks: Track[] }
 export interface MixesResponse { v: number; cold: boolean; seed: string; mixes: MixSummary[] }
+/** Analyse audio d'un titre (serveur) : gain en dB (≤ 0), silences de début/fin, énergie 0..1. */
+export interface AudioInfo { gain: number; intro: number; outro: number; dur: number; energy?: number; bpm?: number }
+export interface Recap {
+  month: string
+  totals: { plays: number; minutes: number; tracks: number; artists: number }
+  ecoute: { mesures: number; zaps: number; finis: number }
+  topArtists: Array<{ artist: string; plays: number; minutes: number }>
+  topTracks: Array<{ videoId: string; title: string; artist: string; plays: number; duration: number }>
+  newArtists: number
+  slot: { key: 'matin' | 'aprem' | 'soir' | 'nuit'; minutes: number } | null
+  bestDay: { date: string; minutes: number } | null
+  streak: number
+  months: string[]
+}
 
 export interface Mood { id: string; labelKey: string; q: string; score?: number }
 export interface MoodArtist { name: string; q: string }

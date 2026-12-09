@@ -7,6 +7,7 @@ import { engine } from '../audio/engine'
 import { normalizeTrack } from '../lib/api'
 import { TrackList } from '../components/TrackList'
 import { Icon } from '../components/Icon'
+import { RecapCard } from '../components/RecapCard'
 
 interface Props {
   lang: Lang
@@ -47,7 +48,8 @@ export function StatsView({ lang, state }: Props) {
     <>
       {back}
       <h1 className="h1">{tr(lang, 'statsTitle')}</h1>
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10, marginTop: 14 }}>
+      <RecapCard lang={lang} likedIds={new Set(state.likes.map((t) => t.id))} currentId={state.current?.id ?? null} />
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10, marginTop: 22 }}>
         <div style={card}><div style={cardNum}>{data.totals.plays}</div><div style={cardLabel}>{tr(lang, 'statsPlays')}</div></div>
         <div style={card}><div style={cardNum}>{Math.round(data.totals.minutes)}</div><div style={cardLabel}>{tr(lang, 'statsMinutes')}</div></div>
         <div style={card}><div style={cardNum}>{data.totals.tracks}</div><div style={cardLabel}>{tr(lang, 'statsTracks')}</div></div>

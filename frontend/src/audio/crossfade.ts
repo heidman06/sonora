@@ -46,6 +46,8 @@ export interface CrossfadeHost {
   abandon(): void
   /** Applique les volumes primaire/secondaire à chaque tick de rampe. */
   rampTick(a: number, b: number): void
+  /** Volume cible du titre suivant (volume égal : peut différer du primaire). Défaut : read().volume. */
+  nextVolume?(): number
 }
 
 /** Délai maximal pour que le secondaire ait de quoi jouer avant d'abandonner le fondu. */
@@ -91,6 +93,8 @@ export type CrossfadeHandle = (() => void) & {
    * recherche) : le fondu est abandonné, le primaire retrouve son volume. Sans effet sinon.
    */
   cancel(): void
+  /** Fondu en cours (pré-roll ou rampe). */
+  isActive(): boolean
 }
 
 /**
@@ -129,6 +133,7 @@ export function installCrossfade(host: CrossfadeHost): CrossfadeHandle {
     const fade = host.fade()
     const base = host.read().volume
     if (!nxt || fade <= 0) { active = false; return }
+    const baseB = host.nextVolume ? host.nextVolume() : base
     let sec: HTMLAudioElement | null = null
     try { sec = await host.startSecondary('/musique/dl/' + encodeURIComponent(nxt.id)) } catch { sec = null }
     if (!active) return // nettoyé pendant l'attente
@@ -150,7 +155,7 @@ export function installCrossfade(host: CrossfadeHost): CrossfadeHandle {
       if (relayed) return
       relayed = true
       stopRamp()
-      host.rampTick(0, base)
+      host.rampTick(0, baseB)
       const pos = secondary ? secondary.currentTime : 0
       const settle = (ok: boolean): void => {
         if (!active) return // déjà abandonné/nettoyé pendant le relais
@@ -165,7 +170,7 @@ export function installCrossfade(host: CrossfadeHost): CrossfadeHandle {
       const t = Math.min(1, (Date.now() - startedAt) / (fade * 1000))
       const { a, b } = equalPower(t)
       if (t >= 1) { doRelay(); return }
-      host.rampTick(base * a, base * b)
+      host.rampTick(base * a, baseB * b)
     }, 100)
   }
 
@@ -198,5 +203,6 @@ export function installCrossfade(host: CrossfadeHost): CrossfadeHandle {
     return false
   }
   const cancel = (): void => { if (active) fail() }
-  return Object.assign(cleanup, { takeOverEnded, cancel })
+  const isActive = (): boolean => active
+  return Object.assign(cleanup, { takeOverEnded, cancel, isActive })
 }

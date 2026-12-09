@@ -77,7 +77,8 @@ test('stats: totaux, isolation, migration duration presente', async () => {
   for (let i = 0; i < 5; i++) await api('/api/mus/history', { method: 'POST', body: { videoId: V(200 + i), title: 'h', artist: 'ArtH', duration: 180 } }, tokA);
   const s = (await api('/api/mus/stats?months=6', {}, tokA)).body;
   assert.ok(s.totals.plays >= 5);
-  assert.ok(s.totals.minutes >= 15, 'minutes = somme durees');
+  // 5 écoutes non mesurées enchaînées dans la même seconde : seule la dernière compte en entier (v2.27.1).
+  assert.ok(s.totals.minutes >= 3 && s.totals.minutes < 15, 'minutes estimées, bornées par le titre suivant : ' + s.totals.minutes);
   assert.ok(s.topTracks.length >= 5);
   const sb = (await api('/api/mus/stats', {}, tokB)).body;
   assert.equal(sb.totals.plays, 0, 'isolation');

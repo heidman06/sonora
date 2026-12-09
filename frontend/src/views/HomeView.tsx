@@ -130,7 +130,7 @@ export function HomeView({ lang, state, onPlay, onMenu }: Props) {
   const lancerMix = (key: string, q: string) => {
     if (!api) return
     setLaunching(key)
-    void api.radio(q, 40).then((ts) => { if (ts.length) onPlay(ts[0], ts, 0) }).catch(() => {}).finally(() => setLaunching(''))
+    void api.radio(q, 40).then((ts) => { if (ts.length) engine.playRadio(q, ts) }).catch(() => {}).finally(() => setLaunching(''))
   }
 
   const seeds = useMemo(() => {
@@ -141,7 +141,7 @@ export function HomeView({ lang, state, onPlay, onMenu }: Props) {
 
   const playMix = (mix: MixSummary) => {
     if (mix.tracks?.length) { onPlay(mix.tracks[0], mix.tracks, 0); return }
-    if (mix.moodId) void api?.radio(qCoquille(lang, mix.moodId), 40).then((ts) => { if (ts.length) onPlay(ts[0], ts, 0) }).catch(() => {})
+    if (mix.moodId) { const q = qCoquille(lang, mix.moodId); void api?.radio(q, 40).then((ts) => { if (ts.length) engine.playRadio(q, ts) }).catch(() => {}) }
   }
 
   const playRadioMix = () => {

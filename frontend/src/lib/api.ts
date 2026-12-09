@@ -1,6 +1,6 @@
 import type {
   Account, AuthResponse, HistoryItem, Lang, MixesResponse, MixSummary, MoodsResponse, PipedItem, PlaylistDetail, PlaylistSummary,
-  SearchResponse, Track, PodcastShow, PodcastEpisode, PodDiscovery,
+  SearchResponse, Track, PodcastShow, PodcastEpisode, PodDiscovery, AudioInfo, Recap,
 } from './types'
 
 const MUS = '/api/mus'
@@ -187,6 +187,28 @@ export class Api {
       .then((list) => list.map((x) => ({ id: x.videoId, title: x.title || '', artist: x.artist || '', thumb: thumbOf(x.videoId), duration: x.duration || 0, at: x.at })))
   }
 
+  /** Écoute réelle (secondes). keepalive : part même si la page se ferme ; pas de déconnexion sur 401. */
+  listen(t: { id: string; title: string; artist: string }, seconds: number, duration: number): void {
+    if (!this.token || !t.id || t.id.startsWith('ep')) return
+    fetch(MUS + '/listen', {
+      method: 'POST',
+      keepalive: true,
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + this.token },
+      body: JSON.stringify({ videoId: t.id, listened: seconds, duration, title: t.title, artist: t.artist }),
+    }).catch(() => {})
+  }
+
+  audio(ids: string[]): Promise<Record<string, AudioInfo>> {
+    const list = ids.filter((x) => /^[A-Za-z0-9_-]{11}$/.test(x)).slice(0, 60)
+    if (!list.length) return Promise.resolve({})
+    return this.json<{ items?: Record<string, AudioInfo> }>(MUS + '/audio?ids=' + list.join(',')).then((r) => r.items || {})
+  }
+
+  recap(month?: string): Promise<Recap> {
+    const tz = -new Date().getTimezoneOffset()
+    return this.json<Recap>(MUS + '/recap?tz=' + tz + (month ? '&month=' + encodeURIComponent(month) : ''))
+  }
+
   pushHistory(track: Track): void {
     if (!this.token || track.kind === 'episode') return
     fetch(MUS + '/history', {
@@ -220,7 +242,7 @@ export class Api {
   }
 
   mixes2(): Promise<MixesResponse> {
-    return this.json<Record<string, unknown>>(MUS + '/mixes2').then((r) => ({
+    return this.json<Record<string, unknown>>(MUS + '/mixes2?tz=' + (-new Date().getTimezoneOffset())).then((r) => ({
       v: Number(r.v ?? 1),
       cold: !!r.cold,
       seed: String(r.seed ?? ''),

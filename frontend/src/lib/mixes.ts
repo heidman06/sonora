@@ -18,7 +18,10 @@ export function mixLabel(lang: Lang, mix: MixSummary): string {
 
 export function mixSubtitle(lang: Lang, mix: MixSummary): string {
   if (mix.subtitleKey) return tr(lang, mix.subtitleKey)
-  return tr(lang, 'basedOn') + (mix.seeds || []).map((s) => (s.t === 'key' ? tr(lang, SEED_KEYS[s.v] || s.v) : s.v)).join(' · ')
+  const seeds = mix.seeds || []
+  // Que des artistes : « Parce que tu écoutes X · Y » ; sinon « d'après ton historique… ».
+  const prefix = seeds.length && seeds.every((s) => s.t === 'artist') ? tr(lang, 'becauseListen') : tr(lang, 'basedOn')
+  return prefix + seeds.map((s) => (s.t === 'key' ? tr(lang, SEED_KEYS[s.v] || s.v) : s.v)).join(' · ')
 }
 
 export function qCoquille(lang: Lang, moodId: string): string {

@@ -3,6 +3,7 @@ import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync
 import { ouvrirBase } from './musique.mjs';
 import { dureesConnues } from './durees.mjs';
 import { urlPleineCachee } from './resolve-url.mjs';
+import { audioConnu, fichierLocal, demanderAnalyse, attendreAnalyse } from './analyse.mjs';
 import { join, dirname } from 'node:path';
 import { spawn } from 'node:child_process';
 
@@ -51,15 +52,57 @@ function sourceAudio(id, port, local) {
   return directe || ('http://127.0.0.1:' + port + '/musique/dl/' + id);
 }
 
+// ---------- variantes : volume égal (+ silences de début/fin coupés) ----------
+// v=n : analyse connue à la création de la playlist → gain + coupe ; EXTINF = durée coupée.
+// v=a : inconnue à ce moment → gain seul si l'analyse arrive à temps (durée inchangée), sinon brut.
+// Le choix est porté par l'URL du segment : toutes les requêtes (plages) d'une même file
+// reçoivent les mêmes octets.
+const COUPE_DEBUT = 0.4;
+const COUPE_FIN = 0.8;
+export function planVariante(a) {
+  if (!a) return null;
+  const dur = Number(a.dur) || 0;
+  if (dur < 20) return null;
+  const debut = Number(a.intro) >= COUPE_DEBUT ? Math.round(Number(a.intro) * 1000) / 1000 : 0;
+  const finBrute = Number(a.outro) > 0 ? Math.min(dur, Number(a.outro)) : dur;
+  const fin = dur - finBrute >= COUPE_FIN ? Math.round(finBrute * 1000) / 1000 : 0;
+  const gain = Number(a.gain) < -0.5 ? Number(a.gain) : 0;
+  const longueur = (fin || dur) - debut;
+  if (longueur < 15) return null;
+  if (!gain && !debut && !fin) return null;
+  return { gain, debut, fin, longueur: Math.round(longueur * 1000) / 1000 };
+}
+function argsVariante(plan, gainSeul) {
+  const entree = [];
+  const filtres = [];
+  const sortie = [];
+  if (!gainSeul && plan.debut) entree.push('-ss', String(plan.debut));
+  if (!gainSeul && plan.fin) sortie.push('-t', String(plan.longueur));
+  if (plan.gain) filtres.push('volume=' + plan.gain + 'dB');
+  if (!gainSeul && plan.debut) filtres.push('afade=t=in:d=0.02');
+  if (!gainSeul && plan.fin) filtres.push('afade=t=out:st=' + Math.max(0, plan.longueur - 0.05).toFixed(3) + ':d=0.05');
+  return { entree, sortie: (filtres.length ? ['-af', filtres.join(',')] : []).concat(sortie, ['-c:a', 'aac', '-b:a', '192k']) };
+}
+const brutsFiges = new Map(); // id → horodatage : v=a déjà servi brut (même octets pour la suite de la file)
+const FIGE_MS = 6 * 3600 * 1000;
+const playlists = new Map(); // requête m3u8 → { at, txt } : réponses identiques pour le lecteur et l'app
+const PLAYLIST_TTL = 10 * 60 * 1000;
+
 // Un seul ffmpeg par titre. Avec `res`, le client reçoit le .ts dès les premiers octets
 // (démarrage rapide) pendant que le fichier s'écrit en cache pour les lectures suivantes.
 function produire(id, d, port, ffmpeg, opts) {
   const res = (opts && opts.res) || null;
-  const dest = join(d, id + '.ts');
+  const v = (opts && opts.variante) || null;
+  const cle = id + (v ? v.suffixe : '');
+  const dest = join(d, cle + '.ts');
   const tmp = dest + '.part';
   let envoye = false;
   const fichier = new Promise((resolve) => {
-    const ff = spawn(ffmpeg, ['-y', '-loglevel', 'error', '-probesize', '32768', '-analyzeduration', '0', '-i', sourceAudio(id, port, opts && opts.local), '-vn', '-c:a', 'copy', '-f', 'mpegts', 'pipe:1'], { stdio: ['ignore', 'pipe', 'ignore'] });
+    const src = (v && v.source) || sourceAudio(id, port, opts && opts.local);
+    const args = v
+      ? ['-y', '-loglevel', 'error'].concat(v.entree, ['-i', src, '-vn'], v.sortie, ['-f', 'mpegts', 'pipe:1'])
+      : ['-y', '-loglevel', 'error', '-probesize', '32768', '-analyzeduration', '0', '-i', src, '-vn', '-c:a', 'copy', '-f', 'mpegts', 'pipe:1'];
+    const ff = spawn(ffmpeg, args, { stdio: ['ignore', 'pipe', 'ignore'] });
     const disque = createWriteStream(tmp);
     disque.on('error', () => {});
     const minuteur = setTimeout(() => { try { ff.kill('SIGKILL'); } catch (e) {} }, 120000);
@@ -74,7 +117,7 @@ function produire(id, d, port, ffmpeg, opts) {
       disque.end(() => {
         let f = null;
         try {
-          if (ok && statSync(tmp).size > 1000) { renameSync(tmp, dest); elaguer(d); f = dest; silences.delete(id); }
+          if (ok && statSync(tmp).size > 1000) { renameSync(tmp, dest); elaguer(d); f = dest; if (!v) silences.delete(id); }
           else unlinkSync(tmp);
         } catch (e) {}
         resolve(f);
@@ -93,9 +136,54 @@ function produire(id, d, port, ffmpeg, opts) {
     ff.on('close', (code) => finir(code === 0 && octets > 1000));
     ff.on('error', () => finir(false));
   });
-  const suivi = fichier.finally(() => { if (enCours.get(id) === suivi) enCours.delete(id); });
-  enCours.set(id, suivi);
+  const suivi = fichier.finally(() => { if (enCours.get(cle) === suivi) enCours.delete(cle); });
+  enCours.set(cle, suivi);
   return { fichier: suivi, envoye: () => envoye };
+}
+function enCoursPour(id) { return enCours.get(id) || enCours.get(id + '.n') || enCours.get(id + '.a') || null; }
+
+// Segment en variante (v=n ou v=a). null = impossible → l'appelant sert le segment brut.
+async function servirVariante(req, res, id, d, port, ffmpeg, mode, duree) {
+  const suffixe = '.' + mode;
+  const dest = join(d, id + suffixe + '.ts');
+  const base = ouvrirBase();
+  let a = audioConnu(base, [id]).get(id) || null;
+  // v=n annonce une durée coupée : si l'analyse ne la donne plus (refaite), on sert brut,
+  // même si une ancienne variante est en cache.
+  if (mode === 'n') { const p = planVariante(a); if (!p || Math.abs(p.longueur - duree) > 1.5) return false; }
+  // Variante en cache, sauf si l'analyse a été refaite après sa création.
+  try { const st = statSync(dest); if (st.size > 1000 && (!a || st.mtimeMs >= Number(a.at || 0))) { servirFichier(req, res, dest); return true; } } catch (e) {}
+  if (enCours.has(id + suffixe)) {
+    const f = await enCours.get(id + suffixe);
+    if (f) { servirFichier(req, res, f); return true; }
+    return false;
+  }
+  if (!a && mode === 'a') {
+    // Analyse à la volée si l'audio est en cache local (préchargé par l'app) ou en train d'y
+    // arriver ; budget court. Rien en vue : brut tout de suite (aucune attente ajoutée).
+    const local = () => fichierLocal(dirname(d), id);
+    if (!local() && !existsSync(join(dirname(d), 'musique', id + '.m4a.part'))) return false;
+    const fin = Date.now() + 6000;
+    while (!local() && Date.now() < fin) await new Promise((r) => setTimeout(r, 400));
+    if (fichierLocal(dirname(d), id)) {
+      demanderAnalyse([id]);
+      a = await attendreAnalyse(base, id, Math.max(500, fin - Date.now()));
+    }
+  }
+  const plan = planVariante(a);
+  if (!plan) return false;
+  const gainSeul = mode === 'a';
+  if (gainSeul && !plan.gain) return false;
+  // v=n annonce une durée coupée : si elle ne correspond plus (analyse refaite), on sert brut.
+  if (!gainSeul && Math.abs(plan.longueur - duree) > 1.5) return false;
+  const brut = tsPret(d, id);
+  const source = fichierLocal(dirname(d), id) || brut || null;
+  const { entree, sortie } = argsVariante(plan, gainSeul);
+  const r = produire(id, d, port, ffmpeg, { res, variante: { suffixe, entree, sortie, source } });
+  const f = await r.fichier;
+  if (r.envoye()) return true;
+  if (f) { servirFichier(req, res, f); return true; }
+  return false;
 }
 
 // Titres servis en silence récemment (id → horodatage) : l'app iOS les saute au lieu
@@ -198,6 +286,15 @@ export async function handleHls(req, res, path, url, opts) {
   if (rel === 'index.m3u8') {
     const ids = String(url.searchParams.get('ids') || '').split(',').filter((x) => VID.test(x)).slice(0, 60);
     if (!ids.length) { res.writeHead(400, { 'Content-Type': 'text/plain' }).end('ids'); return true; }
+    // Même requête → même playlist (le lecteur et l'app la lisent chacun) : une analyse finie
+    // entre les deux ne doit pas changer les durées annoncées à l'un seulement.
+    const cleM = url.search;
+    const memo = playlists.get(cleM);
+    if (memo && Date.now() - memo.at < PLAYLIST_TTL) {
+      res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(memo.txt);
+      return true;
+    }
     const dursBrutes = String(url.searchParams.get('durs') || '').split(',');
     // Server-side real durations win over client estimates (track_meta cache).
     let connus = new Map();
@@ -208,12 +305,35 @@ export async function handleHls(req, res, path, url, opts) {
       const n = Number(dursBrutes[i]);
       return Number.isFinite(n) && n >= 5 ? Math.min(3600, Math.round(n)) : 240;
     });
-    const cible = Math.max.apply(null, durs);
+    // Volume égal (norm≠0) : variante n si l'analyse est connue, a pour les titres encore inconnus
+    // quand l'app indique le titre de départ (cur, servi brut pour démarrer vite).
+    const norm = url.searchParams.get('norm') !== '0';
+    const cur = String(url.searchParams.get('cur') || '');
+    let analyses = new Map();
+    if (norm) { try { analyses = audioConnu(ouvrirBase(), ids); } catch (e) {} }
+    const segs = ids.map((id, i) => {
+      if (!norm) return { d: durs[i], v: '' };
+      const plan = planVariante(analyses.get(id));
+      if (plan && Math.abs((Number(analyses.get(id).dur) || 0) - durs[i]) <= 3) return { d: plan.longueur, v: 'n' };
+      if (!analyses.has(id) && VID.test(cur) && id !== cur) return { d: durs[i], v: 'a' };
+      return { d: durs[i], v: '' };
+    });
+    const manquants = ids.filter((id) => !analyses.has(id));
+    if (norm && manquants.length) { try { demanderAnalyse(manquants); } catch (e) {} }
+    const cible = Math.ceil(Math.max.apply(null, segs.map((s) => s.d)));
     const lignes = ['#EXTM3U', '#EXT-X-VERSION:3', '#EXT-X-TARGETDURATION:' + cible, '#EXT-X-MEDIA-SEQUENCE:0', '#EXT-X-PLAYLIST-TYPE:VOD'];
-    ids.forEach((id, i) => { lignes.push('#EXTINF:' + durs[i] + '.000,'); lignes.push('/musique/hls/seg/' + id + '.ts?d=' + durs[i]); });
+    ids.forEach((id, i) => {
+      const sg = segs[i];
+      const dTxt = Number.isInteger(sg.d) ? sg.d + '.000' : sg.d.toFixed(3);
+      lignes.push('#EXTINF:' + dTxt + ',');
+      lignes.push('/musique/hls/seg/' + id + '.ts?d=' + (Number.isInteger(sg.d) ? sg.d : sg.d.toFixed(3)) + (sg.v ? '&v=' + sg.v : ''));
+    });
     lignes.push('#EXT-X-ENDLIST');
+    const txt = lignes.join('\n') + '\n';
+    playlists.set(cleM, { at: Date.now(), txt });
+    if (playlists.size > 200) playlists.delete(playlists.keys().next().value);
     res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl; charset=utf-8', 'Cache-Control': 'no-store' });
-    res.end(lignes.join('\n') + '\n');
+    res.end(txt);
     return true;
   }
 
@@ -221,8 +341,20 @@ export async function handleHls(req, res, path, url, opts) {
   if (m) {
     const n = Number(url.searchParams.get('d'));
     const duree = Number.isFinite(n) && n >= 5 ? Math.min(3600, Math.round(n)) : 240;
+    const mode = url.searchParams.get('v');
     try {
-      await servirSegment(req, res, m[1], dossierTs(dataDir), port, ffmpeg, duree);
+      const d = dossierTs(dataDir);
+      if (mode === 'n' || mode === 'a') {
+        const t = brutsFiges.get(m[1]);
+        const fige = mode === 'a' && t && Date.now() - t < FIGE_MS;
+        if (!fige) {
+          let ok = false;
+          try { ok = await servirVariante(req, res, m[1], d, port, ffmpeg, mode, Number.isFinite(n) ? n : duree); } catch (e) { ok = false; }
+          if (ok || res.headersSent || res.destroyed) return true;
+          if (mode === 'a') { brutsFiges.set(m[1], Date.now()); if (brutsFiges.size > 2000) brutsFiges.delete(brutsFiges.keys().next().value); }
+        }
+      }
+      await servirSegment(req, res, m[1], d, port, ffmpeg, duree);
     } catch (e) {
       if (!res.headersSent) { try { res.writeHead(502, { 'Content-Type': 'text/plain' }).end('segment indisponible'); } catch (e2) {} }
     }
@@ -234,12 +366,13 @@ export async function handleHls(req, res, path, url, opts) {
   if (e) {
     const id = e[1];
     const d = dossierTs(dataDir);
-    if (enCours.has(id)) await Promise.race([enCours.get(id), new Promise((r) => setTimeout(r, 20000))]);
-    const pret = !!tsPret(d, id);
+    const ec = enCoursPour(id);
+    if (ec) await Promise.race([ec, new Promise((r) => setTimeout(r, 20000))]);
+    const pret = !!tsPret(d, id) || !!tsPret(d, id + '.n') || !!tsPret(d, id + '.a');
     const t = silences.get(id);
     const silence = !pret && !!t && Date.now() - t < SILENCE_TTL;
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-    res.end(JSON.stringify({ pret, silence, enCours: enCours.has(id) }));
+    res.end(JSON.stringify({ pret, silence, enCours: !!enCoursPour(id) }));
     return true;
   }
 

@@ -90,7 +90,7 @@ export function SearchView({ lang, state, query, onMenu }: Props) {
   const clearRecents = () => { setRecents([]); try { localStorage.removeItem('sonora.search.recents') } catch (e) { /* noop */ } }
   const api = engine.api
   const lancerMood = (q: string) => {
-    void api.radio(q, 40).then((ts) => { if (ts.length) void engine.playTrack(ts[0], ts, 0) }).catch(() => {})
+    void api.radio(q, 40).then((ts) => { if (ts.length) engine.playRadio(q, ts) }).catch(() => {})
   }
   const [perso, setPerso] = useState<MoodsResponse | null>(() => (state.token ? lireMoodsCache(state.user, lang) : null))
   useEffect(() => {

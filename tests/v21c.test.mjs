@@ -38,6 +38,7 @@ test('statsPour: NULLIF + invalidation du cache après pousseHistory', () => {
   mus.pousseHistory(d, uid, 'autre000001', 'h2', 'a', 120);
   const s2 = mus.statsPour(d, uid, 6);
   assert.equal(s2.totals.plays, 2, 'cache invalidé par pousseHistory');
-  assert.equal(Math.round(s2.totals.minutes), 6);
+  // La 1re écoute (non mesurée) est suivie aussitôt par la 2e : elle compte l'écart (~0 s), plus 240 s (v2.27.1).
+  assert.equal(Math.round(s2.totals.minutes), 2);
   mus.fermerBase();
 });
