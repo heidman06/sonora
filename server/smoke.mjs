@@ -176,6 +176,18 @@ await check('base SQLite cohérente', async () => {
   return Object.assign(counts, { reco_cache: cache, integrity: val });
 });
 
+// Toujours rendre la session : le serveur ne garde que les 20 sessions les plus récentes par
+// compte. Une session laissée à chaque passage (timer de 15 min) finissait par déconnecter tous
+// les appareils de heid.
+await check('POST /api/mus/logout (session du smoke rendue)', async () => {
+  if (!token) return { skipped: 'pas de session' };
+  const r = await req('/api/mus/logout', { method: 'POST' });
+  assert(r.status === 200, 'status ' + r.status);
+  const me = await req('/api/mus/me');
+  assert(me.status === 401, 'session encore valide (' + me.status + ')');
+  token = '';
+});
+
 const failed = results.filter((r) => !r.ok);
 console.log(JSON.stringify({ ok: failed.length === 0, total: results.length, failed: failed.length, results }, null, 1));
 process.exit(failed.length === 0 ? 0 : 1);
